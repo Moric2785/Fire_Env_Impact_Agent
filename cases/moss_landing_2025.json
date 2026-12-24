@@ -1,0 +1,84 @@
+{
+  "id": "MOSS25",
+  "name": "Moss Landing BESS fire, 16 January 2025",
+  "template": "bess_lithium_ion",
+  "facts": [
+    {"key": "n_racks", "label": "Racks installed", "value": 4539, "unit": "racks", "basis": "reported", "source": "WECC 2025 event report, p. 5", "status": "confirmed"},
+    {"key": "modules_per_rack", "label": "Modules per rack", "value": 22, "unit": "modules", "basis": "reported", "source": "WECC 2025 event report, p. 5", "status": "confirmed"},
+    {"key": "rack_energy_kwh", "label": "Rack energy", "value": 327.712, "unit": "kWh", "basis": "reported", "source": "LG TR1300 spec sheet", "status": "confirmed"},
+    {"key": "rack_mass_kg", "label": "Rack mass", "value": 2307.87797856, "unit": "kg", "basis": "reported", "source": "LG TR1300 spec sheet (5,088 lb)", "status": "confirmed"},
+    {"key": "cell_capacity_ah", "label": "Cell capacity", "value": 72.5, "unit": "Ah", "basis": "reported", "source": "LG TR1300 spec sheet", "status": "confirmed"},
+    {"key": "rack_capacity_ah", "label": "Rack capacity", "value": 290.0, "unit": "Ah", "basis": "reported", "source": "LG TR1300 spec sheet", "status": "confirmed"},
+    {"key": "rack_voltage_v", "label": "Rack nominal voltage", "value": 1130.36, "unit": "V", "basis": "reported", "source": "LG TR1300 spec sheet", "status": "confirmed"},
+    {"key": "cell_nominal_v", "label": "Cell nominal voltage", "value": 3.67, "unit": "V", "basis": "estimated", "source": "Typical NMC cell; used only to count cells in series", "status": "needs review"},
+    {"key": "modules_intact", "label": "Modules left intact", "value": 42500, "unit": "modules", "basis": "reported", "source": "EPA site page: about 40,000 removed intact plus 2,500 remaining", "status": "needs review"},
+    {"key": "cathode", "label": "Cathode chemistry", "value": "NMC532", "unit": "type", "basis": "reported", "source": "LG TR1300 spec sheet", "status": "confirmed"}
+  ],
+  "parameters": {
+    "cell_mass_kg": {"low": 1.10, "mode": 1.20, "high": 1.35, "unit": "kg", "note": "Mass of one cell; reseller listing 1.2 kg, assumption"},
+    "burned_share": {"low": 0.55, "mode": 0.574, "high": 0.60, "unit": "-", "note": "Share of modules burned; EPA 55 %, removal counts 57.4 %"},
+    "x_cathode": {"low": 0.30, "mode": 0.35, "high": 0.40, "unit": "kg/kg", "note": "Cathode share of cell mass"},
+    "x_graphite": {"low": 0.17, "mode": 0.20, "high": 0.23, "unit": "kg/kg", "note": "Graphite and carbon black share of cell mass"},
+    "x_solvent": {"low": 0.09, "mode": 0.11, "high": 0.14, "unit": "kg/kg", "note": "Electrolyte solvent share of cell mass"},
+    "x_lipf6": {"low": 0.012, "mode": 0.016, "high": 0.020, "unit": "kg/kg", "note": "LiPF6 salt share of cell mass"},
+    "x_pvdf": {"low": 0.010, "mode": 0.020, "high": 0.030, "unit": "kg/kg", "note": "PVDF binder share of cell mass"},
+    "x_separator": {"low": 0.015, "mode": 0.020, "high": 0.030, "unit": "kg/kg", "note": "Separator share of cell mass"},
+    "x_pouchpoly": {"low": 0.010, "mode": 0.015, "high": 0.020, "unit": "kg/kg", "note": "Pouch polymer layers share of cell mass"},
+    "x_plastic_noncell": {"low": 0.02, "mode": 0.05, "high": 0.10, "unit": "kg/kg", "note": "Plastics and cable insulation share of non-cell rack mass"},
+    "b_plastic": {"low": 0.70, "mode": 0.90, "high": 1.00, "unit": "-", "note": "Share of rack plastics burned"},
+    "b_graphite": {"low": 0.20, "mode": 0.50, "high": 0.90, "unit": "-", "note": "Share of graphite oxidised"},
+    "c_solvent": {"low": 0.40, "mode": 0.42, "high": 0.46, "unit": "kg C/kg", "note": "Carbon content of the solvent blend"},
+    "y_CO_perC": {"low": 0.02, "mode": 0.08, "high": 0.25, "unit": "kg/kg C", "note": "CO yield per kg of carbon burned"},
+    "y_soot_perC": {"low": 0.01, "mode": 0.03, "high": 0.08, "unit": "kg/kg C", "note": "Soot yield per kg of carbon burned"},
+    "f_voc": {"low": 0.01, "mode": 0.05, "high": 0.15, "unit": "-", "note": "Share of solvent escaping unburned"},
+    "f_HF": {"low": 0.15, "mode": 0.30, "high": 0.60, "unit": "-", "note": "Share of cell fluorine leaving as HF gas"},
+    "f_cathode_airborne": {"low": 0.003, "mode": 0.015, "high": 0.05, "unit": "-", "note": "Share of burned cathode leaving the site as particulate"},
+    "ef_NOx": {"low": 0.001, "mode": 0.002, "high": 0.003, "unit": "kg/kg", "note": "NOx per kg combusted"},
+    "hc_solvent": {"low": 13.0, "mode": 15.0, "high": 18.0, "unit": "MJ/kg", "note": "Heat of combustion of the solvent"}
+  },
+  "fixed": {
+    "c_sep": 0.857, "c_graph": 1.0, "c_pouch": 0.70, "c_plastic": 0.65,
+    "hc_sep": 43.0, "hc_pvdf": 13.0, "hc_graph": 32.8, "hc_pouch": 30.0, "hc_plastic": 27.0,
+    "dioxin_ug_teq_per_t": [83, 400, 500]
+  },
+  "event": {
+    "main_phase_hours": 14,
+    "main_phase_fraction": 0.8,
+    "source_height_m": 30.0,
+    "ambient_temp_k": 280.0
+  },
+  "weather_scenarios": [
+    {"id": "A", "label": "A early phase, smoke venting before roof breach (assumed 50 MW)", "heat_release_mw": 50, "stability": "D", "wind_m_s": 4.0, "plume_rise": true},
+    {"id": "B", "label": "B main phase, night, stable F, 2 m/s", "heat_release_mw": null, "stability": "F", "wind_m_s": 2.0, "plume_rise": true},
+    {"id": "C", "label": "C main phase, night, stable E, 2 m/s", "heat_release_mw": null, "stability": "E", "wind_m_s": 2.0, "plume_rise": true},
+    {"id": "D", "label": "D main phase, neutral D, 3 m/s", "heat_release_mw": null, "stability": "D", "wind_m_s": 3.0, "plume_rise": true},
+    {"id": "E", "label": "E main phase if it had burned on an unstable afternoon, B, 2 m/s", "heat_release_mw": null, "stability": "B", "wind_m_s": 2.0, "plume_rise": true},
+    {"id": "F", "label": "F no plume rise (H = 30 m), stable F, 2 m/s", "heat_release_mw": null, "stability": "F", "wind_m_s": 2.0, "plume_rise": false}
+  ],
+  "receptor_distances_km": [1, 2, 3, 5, 10, 20],
+  "fallout": {
+    "diameters_um": [2.5, 10, 30, 50, 100, 200, 400],
+    "densities_kg_m3": [2000, 4700],
+    "release_heights_m": [150, 300, 500],
+    "winds_m_s": [2, 4]
+  },
+  "deposition": {
+    "soil_density_kg_m3": 1500,
+    "mixing_depth_m": 0.005,
+    "areas": [
+      {"label": "60-degree sector to 3 km", "angle_deg": 60, "radius_km": 3},
+      {"label": "60-degree sector to 5 km", "angle_deg": 60, "radius_km": 5},
+      {"label": "60-degree sector to 10 km", "angle_deg": 60, "radius_km": 10},
+      {"label": "full circle, 16 km (10 miles)", "angle_deg": 360, "radius_km": 16}
+    ]
+  },
+  "measured": {
+    "NiMnCo_t": {
+      "low": 0.51, "high": 25.65, "unit": "t",
+      "label": "Ni+Mn+Co deposited on Hester Marsh",
+      "source": "Aiello et al. 2025, doi:10.1038/s41598-025-25972-8",
+      "note": "30 grid cells of 40,000 m2; 17 kg per cell for a 0.1 mm layer to 855 kg per cell for a 5 mm layer"
+    }
+  },
+  "monte_carlo": {"n": 50000, "seed": 20250116}
+}
