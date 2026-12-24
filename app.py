@@ -1,11 +1,18 @@
 """Fire Impact Workbench: a Streamlit front end for the fire_impact engine.
 
 Start it with:   streamlit run app.py
-Nothing on these pages calls a language model. Every number comes from the engine.
+Pages 1 to 4 never call a language model; every number comes from the engine.
+Page 5 (Sources) calls Claude to read documents, only when an API key and a
+password are set in Streamlit secrets (or the environment):
+
+    ANTHROPIC_API_KEY = "sk-ant-..."
+    APP_PASSWORD = "choose a password"
+    DAILY_CAP_USD = 2.0          # optional, default 2.0
 """
 import copy
 import json
 import math
+import os
 from pathlib import Path
 
 import altair as alt
@@ -13,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from fire_impact import LABELS, CaseError, load_case, run_case
+from fire_impact import extract as ex
 from fire_impact.plume import centreline_profile
 
 ROOT = Path(__file__).parent
@@ -122,7 +130,8 @@ with st.sidebar:
     options = sorted({5000, 20000, 50000, default_n})
     n_draws = st.select_slider("Monte Carlo draws", options=options, value=default_n,
                                help="Fewer draws recalculate faster; the ranges get slightly noisier.")
-    st.caption("No model calls are made on these pages. Every number is computed by the engine on this computer.")
+    st.caption("Pages 1 to 4 make no model calls; every number is computed by the engine. "
+               "Page 5 calls Claude to read documents.")
 
 case = st.session_state.case
 result = compute(json.dumps(case, sort_keys=False), n_draws)
@@ -130,8 +139,8 @@ saved = compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws)
 
 st.title("Fire Impact Workbench")
 st.subheader(case.get("name", st.session_state.case_name))
-tab_facts, tab_results, tab_plume, tab_export = st.tabs(
-    ["1 Fact sheet", "2 Assumptions and results", "3 Plume and deposition", "4 Export"])
+tab_facts, tab_results, tab_plume, tab_export, tab_sources = st.tabs(
+    ["1 Fact sheet", "2 Assumptions and results", "3 Plume and deposition", "4 Export", "5 Sources"])
 
 # ----------------------------------------------------------------- 1 fact sheet
 with tab_facts:
@@ -367,3 +376,118 @@ with tab_export:
     st.dataframe(result.normalised, hide_index=True,
                  column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.normalised.columns if c not in ("indicator", "unit_of_ratios")})
     st.caption("Ratios are in the unit shown per tonne combusted, per tonne of burned rack mass and per MWh burned.")
+
+# ----------------------------------------------------------------- 5 sources
+def secret(name, default=None):
+    """A setting from Streamlit secrets, else the environment, else the default."""
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:  # no secrets file at all
+        pass
+    return os.environ.get(name, default)
+
+
+CACHE_DIR = ROOT / ".cache"
+
+with tab_sources:
+    st.write("Paste links or upload PDFs. Claude reads each document once and proposes values for the fact sheet, "
+             "each with a verbatim quote and its location. Code checks that the quote occurs in the document and that "
+             "the value is in the quote. You accept or reject every row; accepted rows land on page 1 as 'needs review'.")
+    api_key = secret("ANTHROPIC_API_KEY")
+    password = secret("APP_PASSWORD")
+    cap = float(secret("DAILY_CAP_USD", 2.0))
+    enabled = bool(api_key) and bool(password)
+    if not enabled:
+        st.info("Extraction is off because ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit secrets. "
+                "Pages 1 to 4 work without them.")
+    elif not st.session_state.get("authed"):
+        import hmac
+        pw = st.text_input("Password for extraction", type="password")
+        if pw and hmac.compare_digest(pw, str(password)):
+            st.session_state.authed = True
+            st.rerun()
+        elif pw:
+            st.error("Wrong password.")
+        enabled = False
+
+    if enabled:
+        ledger = ex.SpendLedger(CACHE_DIR / "spend.json", cap)
+        c1, c2 = st.columns([1, 2])
+        model = c1.selectbox("Model", ex.MODELS, help="Haiku costs about a twentieth of Sonnet. Use Sonnet for dense or messy documents.")
+        c2.metric("Spent today", f"${ledger.today():.3f}", help=f"Daily cap ${cap:.2f}, set by DAILY_CAP_USD in secrets.")
+        urls = st.text_area("Links, one per line", placeholder="https://...")
+        pdfs = st.file_uploader("PDF files", type="pdf", accept_multiple_files=True)
+        pasted = st.text_area("Or paste text", placeholder="Any text, e.g. a spec sheet copied from a page")
+        if st.button("Read sources", type="primary"):
+            sources, errors = [], []
+            for url in [u.strip() for u in urls.splitlines() if u.strip()]:
+                try:
+                    sources.append(ex.source_from_url(url))
+                except ex.ExtractError as err:
+                    errors.append(str(err))
+            for f in pdfs or []:
+                try:
+                    sources.append(ex.source_from_pdf(f.getvalue(), f.name))
+                except (ex.ExtractError, Exception) as err:
+                    errors.append(f"{f.name}: {err}")
+            if pasted.strip():
+                try:
+                    sources.append(ex.source_from_text(pasted))
+                except ex.ExtractError as err:
+                    errors.append(str(err))
+            for e in errors:
+                st.error(e)
+            if sources:
+                est = sum(ex.estimate_cost(s, model) for s in sources)
+                if not ledger.can_spend(est):
+                    st.error(f"Not run: this would cost about ${est:.3f} and today's spend is ${ledger.today():.3f} of the ${cap:.2f} cap.")
+                else:
+                    try:
+                        client = ex.make_client(api_key)
+                    except ex.ExtractError as err:
+                        st.error(str(err))
+                        client = None
+                    if client is not None:
+                        for s in sources:
+                            with st.spinner(f"Reading {s.name} ({s.est_tokens:,} tokens, about ${ex.estimate_cost(s, model):.3f})..."):
+                                try:
+                                    out = ex.extract(s, case["facts"], client, model=model, cache_dir=CACHE_DIR / "extract")
+                                except ex.ExtractError as err:
+                                    st.error(str(err))
+                                    continue
+                            if not out.cached:
+                                ledger.add(out.cost_usd)
+                            st.session_state.setdefault("extractions", []).append(out)
+                        st.rerun()
+
+        extractions = st.session_state.get("extractions", [])
+        if extractions and st.button("Clear read sources"):
+            st.session_state.extractions = []
+            st.rerun()
+        for i, out in enumerate(extractions):
+            n_ok = sum(p.ok for p in out.proposals)
+            with st.expander(f"{out.source_name}: {len(out.proposals)} proposals, {n_ok} pass the checks"
+                             + (f", ${out.cost_usd:.4f}" if not out.cached else ", from cache")
+                             + (", document cut short" if out.truncated else ""), expanded=True):
+                st.write(out.summary)
+                if out.proposals:
+                    rows = pd.DataFrame([{"accept": p.ok, "fact": p.label, "value": p.value, "unit": p.template_unit,
+                                          "as written": f"{p.value_text} {p.unit}".strip(), "checks": "; ".join(p.checks),
+                                          "quote": p.quote, "where": p.location, "note": p.note} for p in out.proposals])
+                    picked = st.data_editor(rows, key=f"props_{i}_{st.session_state.ver}", hide_index=True, num_rows="fixed",
+                                            disabled=[c for c in rows.columns if c != "accept"],
+                                            column_config={"accept": st.column_config.CheckboxColumn("Accept"),
+                                                           "value": st.column_config.TextColumn("Value for the sheet")})
+                    if st.button("Add accepted rows to the fact sheet", key=f"apply_{i}"):
+                        chosen = [p for p, ok in zip(out.proposals, picked["accept"].tolist()) if ok]
+                        if chosen and try_apply(ex.apply_proposals(case, chosen)):
+                            bump()
+                            st.success(f"{len(chosen)} fact(s) updated on page 1 with status 'needs review'.")
+                            st.rerun()
+                else:
+                    st.write("No listed fact was found in this document.")
+                if out.other_findings:
+                    st.markdown("**Other quantitative facts in this document**")
+                    st.dataframe(pd.DataFrame(out.other_findings), hide_index=True)
+                st.caption(f"Model {out.model}; tokens in {out.usage.get('input_tokens', 0):,}, out {out.usage.get('output_tokens', 0):,}.")

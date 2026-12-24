@@ -1,8 +1,9 @@
 # Fire Impact Workbench
 
 A calculation engine for the environmental impact of a fire event, with a small
-Streamlit page on top. Step 1 of the planned site: no language model is called
-anywhere. You enter facts, move assumptions and read results.
+Streamlit page on top. Pages 1 to 4 (step 1 of the planned site) call no language
+model: you enter facts, move assumptions and read results. Page 5 (step 2) lets
+Claude read documents and propose facts, which you check and accept.
 
 The engine was built from the MOSS25 case study (Moss Landing BESS fire,
 16 January 2025) and reproduces its tables exactly.
@@ -24,6 +25,35 @@ A browser tab opens with four pages:
 3. **Plume and deposition**: editable weather scenarios, ground-level
    concentration by distance, particle fallout and soil loading bounds.
 4. **Export**: result tables as Excel or CSV, and the current case as JSON.
+5. **Sources**: paste links, upload PDFs or paste text. Claude reads each document
+   once and proposes values for the fact sheet with a verbatim quote and location.
+   Code checks that the quote occurs in the document and that the value is in the
+   quote, parses the number and converts a few units (lb to kg, MWh to kWh). You
+   tick the rows to accept; they land on page 1 with status "needs review".
+
+## Turning on page 5
+
+Page 5 stays off until both settings exist, in `.streamlit/secrets.toml` locally
+or under Settings > Secrets on Streamlit Community Cloud:
+
+```toml
+ANTHROPIC_API_KEY = "sk-ant-..."      # from platform.claude.com/settings/keys
+APP_PASSWORD = "choose a password"   # asked once per browser session
+DAILY_CAP_USD = 2.0                  # optional; extraction stops at this daily spend
+```
+
+Never put the key in `app.py` or in the repository. `.gitignore` excludes
+`.streamlit/secrets.toml` and the `.cache/` folder.
+
+What a call costs: one document of 30k tokens read by `claude-haiku-5-5` is about
+$0.005 at the prices in `fire_impact/extract.py` (checked 2026-12-24); the page
+shows the estimate before each call and the actual cost after. A document already
+read is served from `.cache/extract/` at no cost. On Community Cloud that cache
+and the daily counter are lost when the app reboots.
+
+The model never computes: it copies values as written. Anything it could not
+quote verbatim, or whose unit code cannot convert, is shown unticked with the
+reason in the "checks" column.
 
 ## Using the engine without the page
 
@@ -58,6 +88,7 @@ fire_impact/
   emissions.py          M0 inventory and M1 emissions by element balance
   montecarlo.py         triangular draws, percentiles, rank sensitivity
   plume.py              M3 Briggs plume rise and Gaussian plume
+  extract.py            step 2: sources, Claude call, quote checks, spend ledger
   deposition.py         particle fallout, deposition bounds, three-way check
   engine.py             run_case and the Result object
 tests/                  self-checks against the MOSS25 tables
