@@ -25,6 +25,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import fire_impact
 from fire_impact import LABELS, CaseError, load_case, run_case, templates
 from fire_impact import extract as ex
 from fire_impact import search as sx
@@ -85,7 +86,8 @@ def try_apply(candidate):
 
 
 @st.cache_data(show_spinner="Calculating...")
-def compute(case_json, n):
+def compute(case_json, n, engine_version):
+    """engine_version is part of the cache key, so results from an older engine are never reused after an update."""
     return run_case(case_json, n=n)
 
 
@@ -154,8 +156,9 @@ with st.sidebar:
 
 if not missing:
     try:
-        result = compute(json.dumps(case, sort_keys=False), n_draws)
-        saved = compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws) if not missing_facts(st.session_state.saved) else result
+        result = compute(json.dumps(case, sort_keys=False), n_draws, fire_impact.__version__)
+        saved = (compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws, fire_impact.__version__)
+                 if not missing_facts(st.session_state.saved) else result)
     except CaseError as err:
         engine_error = str(err)
 
@@ -512,7 +515,8 @@ with tab_facts:
 
         def par_table():
             return pd.DataFrame([{"parameter": k, "label": p.get("label", ""), "low": p["low"], "mode": p["mode"], "high": p["high"],
-                                  "unit": p.get("unit", ""), "note": p.get("note", "")} for k, p in case["parameters"].items()])
+                                  "unit": p.get("unit", ""), "note": p.get("note", "")} for k, p in case.get("parameters", {}).items()],
+                                columns=["parameter", "label", "low", "mode", "high", "unit", "note"])
 
         ep = st.data_editor(
             editor_base("pars", par_table), key=f"pars_editor_{st.session_state.ver}", hide_index=True,
@@ -527,12 +531,12 @@ with tab_facts:
             name = str(row.get("parameter") or "").strip()
             if not name:
                 continue
-            old = case["parameters"].get(name, {})
+            old = case.get("parameters", {}).get(name, {})
             vals = {c: (float(row[c]) if row.get(c) is not None and not pd.isna(row[c]) else old.get(c, 0.0)) for c in ("low", "mode", "high")}
             new_pars[name] = {**old, **vals, "unit": row.get("unit") or old.get("unit", ""), "note": row.get("note") or old.get("note", "")}
             if row.get("label"):
                 new_pars[name]["label"] = row["label"]
-        if new_pars != case["parameters"]:
+        if new_pars != case.get("parameters", {}):
             candidate["parameters"] = new_pars
             if try_apply(candidate):
                 st.rerun()
@@ -576,7 +580,7 @@ def on_slider(name):
 
 with tab_results:
     if need_result():
-        groups = tmpl.SLIDER_GROUPS or {"All inputs": {k: p.get("label") or k for k, p in case["parameters"].items()}}
+        groups = tmpl.SLIDER_GROUPS or {"All inputs": {k: p.get("label") or k for k, p in case.get("parameters", {}).items()}}
         left, right = st.columns([1, 2], gap="large")
         with left:
             st.markdown("**Assumptions**")
