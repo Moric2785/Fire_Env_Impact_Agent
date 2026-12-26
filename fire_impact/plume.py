@@ -64,11 +64,20 @@ def ground_concentration(rate_g_s, wind, height, x, stability, y=0.0):
 
 
 def emission_rates(central, event, pollutants):
-    """Main-phase heat release rate (W) and emission rates (g/s)."""
+    """Main-phase heat release rate (W) and emission rates (g/s).
+
+    The phase's share of each total is event["main_phase_fraction"], unless
+    event["_shares"] gives a share per output key (set when a case names a
+    fire phase). event["extra_sources"] adds reported masses released in the
+    same phase, e.g. {"Acetone (reported)": {"mass_kg": 341}}.
+    """
     seconds = event["main_phase_hours"] * 3600
-    frac = event["main_phase_fraction"]
-    q_w = frac * central["heat_total_GJ"] * 1e9 / seconds
-    rates = {label: frac * central[key] * 1e6 / seconds for label, key in pollutants.items()}
+    frac = event.get("main_phase_fraction", 1.0)
+    shares = event.get("_shares", {})
+    q_w = shares.get("heat_total_GJ", frac) * central["heat_total_GJ"] * 1e9 / seconds
+    rates = {label: shares.get(key, frac) * central[key] * 1e6 / seconds for label, key in pollutants.items()}
+    for label, src in event.get("extra_sources", {}).items():
+        rates[label] = src["mass_kg"] * 1000 / seconds
     return q_w, rates
 
 
@@ -77,7 +86,7 @@ def scenario_height(sc, q_main_w, event):
     q = sc["heat_release_mw"] * 1e6 if sc.get("heat_release_mw") else q_main_w
     scale = q / q_main_w
     rise = final_rise(q, sc["wind_m_s"], sc["stability"], event["ambient_temp_k"]) if sc.get("plume_rise", True) else 0.0
-    return event["source_height_m"] + rise, scale
+    return sc.get("source_height_m", event["source_height_m"]) + rise, scale
 
 
 def screening_table(case, central, pollutants):

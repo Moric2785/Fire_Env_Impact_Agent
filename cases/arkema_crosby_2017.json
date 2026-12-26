@@ -1,0 +1,429 @@
+{
+ "id": "ARK17",
+ "name": "Arkema Crosby organic peroxide fires, 31 August to 3 September 2017",
+ "template": "material_inventory",
+ "facts": [
+  {
+   "key": "product_mass_t",
+   "label": "Organic peroxide products burned",
+   "value": 158.8,
+   "unit": "t",
+   "basis": "reported",
+   "source": "CSB investigation report [0001] pp. 8, 47: more than 350,000 lb; TCEQ emission event report [0058] p. 2: left to burn out",
+   "status": "confirmed"
+  },
+  {
+   "key": "inventory_mass_t",
+   "label": "Refrigerated product inventory on site",
+   "value": 166.5,
+   "unit": "t",
+   "basis": "reported",
+   "source": "CSB investigation report [0001]: 367,000 lb of 11 products",
+   "status": "confirmed"
+  },
+  {
+   "key": "n_trailers",
+   "label": "Refrigerated trailers burned",
+   "value": 9,
+   "unit": "trailers",
+   "basis": "reported",
+   "source": "CSB investigation report [0001] p. 24",
+   "status": "confirmed"
+  },
+  {
+   "key": "n_containers",
+   "label": "Product containers",
+   "value": 10500,
+   "unit": "containers",
+   "basis": "estimated",
+   "source": "Assumed: 158.8 t at 15.1 kg per container, consistent with 5-gallon plastic drums",
+   "status": "needs review"
+  },
+  {
+   "key": "n_products",
+   "label": "Distinct products",
+   "value": 11,
+   "unit": "products",
+   "basis": "reported",
+   "source": "CSB investigation report [0001] p. 144, table 6",
+   "status": "confirmed"
+  },
+  {
+   "key": "evacuation_radius_km",
+   "label": "Evacuation radius",
+   "value": 2.414,
+   "unit": "km",
+   "basis": "reported",
+   "source": "CSB investigation report [0001] p. 8: 1.5 miles, more than 200 residents",
+   "status": "confirmed"
+  },
+  {
+   "key": "settlement_radius_km",
+   "label": "Settlement class area radius",
+   "value": 11.265,
+   "unit": "km",
+   "basis": "reported",
+   "source": "Wheeler v. Arkema class notice [0032]: 7 miles",
+   "status": "confirmed"
+  }
+ ],
+ "materials": [
+  {
+   "name": "Organic peroxide products",
+   "group": "product",
+   "mass_t": "product_mass_t",
+   "burned_fraction": 1.0,
+   "carbon_fraction": "w_C_product",
+   "ef": {
+    "CO2": "carbon_balance",
+    "CO": "y_CO_product",
+    "PM": "y_soot_product",
+    "VOC": "f_voc_product",
+    "NOx": "ef_NOx_product"
+   },
+   "basis": "No published factors for organic peroxides. CO and soot from the SFPE Handbook range for well-ventilated aliphatic and oxygenated liquids; VOC is a scenario assumption for decomposition products escaping unburned.",
+   "confidence": "high (mass), low (factors)"
+  },
+  {
+   "name": "HDPE containers",
+   "group": "packaging",
+   "mass_t": "n_containers * container_mass_kg / 1000",
+   "burned_fraction": 1.0,
+   "ef": {
+    "CO2": 2.76,
+    "CO": "0.024 * k_CO_other",
+    "PM": "0.060 * k_soot_other",
+    "VOC": 0.015,
+    "NOx": 0.003
+   },
+   "basis": "SFPE Handbook (polyethylene); VOC and NOx from AP-42 table 2.5-1, municipal refuse",
+   "confidence": "low"
+  },
+  {
+   "name": "Wood pallets",
+   "group": "packaging",
+   "mass_t": "pallet_mass_t",
+   "burned_fraction": 1.0,
+   "ef": {
+    "CO2": 1.27,
+    "CO": "0.004 * k_CO_other",
+    "PM": "0.015 * k_soot_other",
+    "VOC": 0.015,
+    "NOx": 0.003
+   },
+   "basis": "SFPE Handbook (red oak); VOC and NOx from AP-42 table 2.5-1",
+   "confidence": "low"
+  },
+  {
+   "name": "Trailer polyurethane insulation",
+   "group": "trailer",
+   "mass_t": "trailer_combustible_t * n_trailers * 0.375",
+   "burned_fraction": 0.9,
+   "ef": {
+    "CO2": 1.52,
+    "CO": "0.031 * k_CO_other",
+    "PM": "0.130 * k_soot_other",
+    "VOC": 0.015,
+    "NOx": 0.002
+   },
+   "basis": "0.45 t of 1.2 t combustibles per trailer; SFPE Handbook (rigid polyurethane foam)",
+   "confidence": "low"
+  },
+  {
+   "name": "Trailer tyres and other parts",
+   "group": "trailer",
+   "mass_t": "trailer_combustible_t * n_trailers * 0.5416667",
+   "burned_fraction": 0.9,
+   "ef": {
+    "CO2": 2.59,
+    "CO": "0.062 * k_CO_other",
+    "PM": "0.050 * k_soot_other",
+    "VOC": 0.021,
+    "NOx": 0.002
+   },
+   "basis": "0.65 t of 1.2 t per trailer; AP-42 table 2.5-1 automobile components: PM 50, CO 62, methane 5, NMOC 16, NOx 2 kg/t; CO2 by carbon balance",
+   "confidence": "low"
+  },
+  {
+   "name": "Trailer diesel",
+   "group": "trailer",
+   "mass_t": "trailer_combustible_t * n_trailers * 0.0833333",
+   "burned_fraction": 0.9,
+   "ef": {
+    "CO2": 2.83,
+    "CO": "0.012 * k_CO_other",
+    "PM": "0.042 * k_soot_other",
+    "VOC": 0.015,
+    "NOx": 0.002
+   },
+   "basis": "0.10 t of 1.2 t per trailer; CSB report [0001] p. 24 confirms fuel tanks; SFPE Handbook (kerosene)",
+   "confidence": "low"
+  }
+ ],
+ "parameters": {
+  "product_mass_t": {
+   "label": "Product mass burned (t)",
+   "low": 158.8,
+   "mode": 158.8,
+   "high": 166.5,
+   "unit": "t",
+   "note": "'more than 350,000 lb' up to the 367,000 lb inventory"
+  },
+  "w_C_product": {
+   "label": "Carbon content of the product mix (kg C/kg)",
+   "low": 0.6,
+   "mode": 0.7,
+   "high": 0.76,
+   "unit": "kg C/kg",
+   "note": "Carbon content of the product mix: 0.60 if all dicarbonate esters, 0.76 with a high diluent share"
+  },
+  "y_CO_product": {
+   "label": "Product CO yield (kg/kg)",
+   "low": 0.004,
+   "mode": 0.01,
+   "high": 0.024,
+   "unit": "kg/kg",
+   "note": "SFPE Handbook range: acetone 0.003, heptane 0.010, kerosene 0.012, polyethylene 0.024"
+  },
+  "y_soot_product": {
+   "label": "Product soot yield (kg/kg)",
+   "low": 0.014,
+   "mode": 0.035,
+   "high": 0.06,
+   "unit": "kg/kg",
+   "note": "SFPE Handbook range: acetone 0.014, heptane 0.037, kerosene 0.042, polyethylene 0.060"
+  },
+  "f_voc_product": {
+   "label": "Product share escaping as VOC",
+   "low": 0.005,
+   "mode": 0.03,
+   "high": 0.1,
+   "unit": "kg/kg",
+   "note": "Scenario assumption: decomposition products escaping unburned"
+  },
+  "ef_NOx_product": {
+   "label": "Product NOx factor (kg/kg)",
+   "low": 0.001,
+   "mode": 0.002,
+   "high": 0.003,
+   "unit": "kg/kg",
+   "note": "AP-42 open burning"
+  },
+  "container_mass_kg": {
+   "label": "Mass of one container (kg)",
+   "low": 0.8,
+   "mode": 1.2,
+   "high": 1.8,
+   "unit": "kg",
+   "note": "Assumed mass of one empty container"
+  },
+  "pallet_mass_t": {
+   "label": "Total pallet mass (t)",
+   "low": 0.0,
+   "mode": 3.0,
+   "high": 5.0,
+   "unit": "t",
+   "note": "Assumed: about 150 pallets at 20 kg"
+  },
+  "trailer_combustible_t": {
+   "label": "Combustibles per trailer (t)",
+   "low": 0.8,
+   "mode": 1.2,
+   "high": 2.0,
+   "unit": "t",
+   "note": "Assumed combustible mass per refrigerated trailer: insulation 0.45, tyres and parts 0.65, diesel 0.10"
+  },
+  "k_CO_other": {
+   "label": "CO factor multiplier, other materials",
+   "low": 0.5,
+   "mode": 1.0,
+   "high": 2.0,
+   "unit": "-",
+   "note": "Multiplier on the literature CO factors of the other materials (typical scatter)"
+  },
+  "k_soot_other": {
+   "label": "Soot factor multiplier, other materials",
+   "low": 0.5,
+   "mode": 1.0,
+   "high": 2.0,
+   "unit": "-",
+   "note": "Multiplier on the literature soot factors of the other materials"
+  }
+ },
+ "fixed": {
+  "voc_carbon_fraction": 0.84,
+  "heat_per_t_CO2_GJ": 13.3,
+  "dioxin": {
+   "low_ug_per_vehicle": 100,
+   "vehicles_fact": "n_trailers",
+   "mid_ug_per_t": 83,
+   "high_ug_per_t": 500,
+   "note": "UNEP Toolkit 2013 class 6b: 100 ug TEQ per vehicle fire; German estimates 83 (residential) and 500 (industrial) ug TEQ per tonne"
+  }
+ },
+ "phases": [
+  {
+   "id": "aug31",
+   "label": "31 Aug, 1 trailer",
+   "n_trailers": 1,
+   "burn_hours": 2.0,
+   "reported": {
+    "CO_t": 0.7208,
+    "PM_t": 0.4604,
+    "VOC_t": 3.4355,
+    "NOx_t": 0.0449
+   },
+   "note": "Burn time assumed equal to 1 Sep. Reported lb: CO 1,589; PM 1,015 (petition value 3,045 divided by 3); VOC 7,574; NO2 99"
+  },
+  {
+   "id": "sep01",
+   "label": "1 Sep, 2 trailers",
+   "n_trailers": 2,
+   "burn_hours": 2.0,
+   "reported": {
+    "CO_t": 0.9344,
+    "PM_t": 0.6387,
+    "VOC_t": 3.2368,
+    "NOx_t": 0.0503,
+    "acetone_t": 0.3411
+   },
+   "note": "Burn time 2 h from TCEQ report [0058] and Harris County petition [0053]. Reported lb: CO 2,060; PM 1,408 (4,222.73 was PM + PM10 + PM2.5 added together); VOC 7,136; NO2 111; acetone 752"
+  },
+  {
+   "id": "sep03",
+   "label": "3 Sep, 6 trailers (controlled ignition)",
+   "n_trailers": 6,
+   "burn_hours": 2.0,
+   "reported": {
+    "CO_t": 2.8731,
+    "PM_t": 1.9527,
+    "VOC_t": 6.3766,
+    "NOx_t": 0.1565
+   },
+   "note": "Burn time assumed. Reported lb: CO 6,334; PM 4,305 (divided by 3); VOC 14,058; NO2 345"
+  }
+ ],
+ "split": {
+  "product": "reported:CO_t",
+  "packaging": "reported:CO_t",
+  "trailer": "n_trailers",
+  "note": "Product and packaging follow the company's reported CO per fire (it knew each trailer's load); trailer materials follow the trailer count"
+ },
+ "reported": {
+  "CO_t": {
+   "low": 4.5282,
+   "high": 4.5282,
+   "unit": "t",
+   "source": "Company reports to TCEQ, cited in Harris County petition [0053] pp. 10-13 and TCEQ event 266756 [0058]"
+  },
+  "PM_t": {
+   "low": 3.0518,
+   "high": 3.0518,
+   "unit": "t",
+   "source": "Same; each fire's figure divided by 3 because PM, PM10 and PM2.5 had been added together"
+  },
+  "VOC_t": {
+   "low": 13.0489,
+   "high": 13.0489,
+   "unit": "t",
+   "source": "Same; sum of the reported organic species (nonane, nonene, acetophenone, 2-ethylhexanol and others)"
+  },
+  "NOx_t": {
+   "low": 0.2517,
+   "high": 0.2517,
+   "unit": "t",
+   "source": "Same, reported as NO2"
+  }
+ },
+ "event": {
+  "phase": "sep01",
+  "source_height_m": 0.0,
+  "ambient_temp_k": 300.0,
+  "extra_sources": {
+   "Acetone (reported)": {
+    "mass_kg": 341.1,
+    "note": "752 lb reported for the 1 Sep fire"
+   }
+  },
+  "note": "Dispersion screening for the 1 Sep fire. Source height 0: the case study's effective heights equal the plume rise. Weather is assumed; no met data were obtained."
+ },
+ "weather_scenarios": [
+  {
+   "id": "B2",
+   "label": "B unstable, 2 m/s",
+   "heat_release_mw": null,
+   "stability": "B",
+   "wind_m_s": 2.0,
+   "plume_rise": true
+  },
+  {
+   "id": "B5",
+   "label": "B unstable, 5 m/s",
+   "heat_release_mw": null,
+   "stability": "B",
+   "wind_m_s": 5.0,
+   "plume_rise": true
+  },
+  {
+   "id": "C3",
+   "label": "C slightly unstable, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "C",
+   "wind_m_s": 3.0,
+   "plume_rise": true
+  },
+  {
+   "id": "D3",
+   "label": "D neutral, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 3.0,
+   "plume_rise": true
+  },
+  {
+   "id": "D5",
+   "label": "D neutral, 5 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 5.0,
+   "plume_rise": true
+  },
+  {
+   "id": "G3",
+   "label": "No plume rise, source 10 m, D, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 3.0,
+   "plume_rise": false,
+   "source_height_m": 10.0
+  }
+ ],
+ "receptor_distances_km": [
+  2.4,
+  5,
+  10,
+  20
+ ],
+ "deposition": {
+  "soil_density_kg_m3": 1300,
+  "mixing_depth_m": 0.0762,
+  "areas": [
+   {
+    "label": "7-mile radius, settlement class area",
+    "angle_deg": 360,
+    "radius_km": 11.265
+   }
+  ],
+  "note": "Upper bound on the mean: all emitted dioxins settle evenly within 7 miles and mix into the top 3 inches of soil"
+ },
+ "monte_carlo": {
+  "n": 50000,
+  "seed": 20250116
+ },
+ "sources": {
+  "0001": "CSB, Arkema Crosby Organic Peroxide Investigation Report, 24 May 2018",
+  "0032": "Crosby Harvey settlement class notice, Feb 2024",
+  "0053": "Harris County original petition v. Arkema, 16 Nov 2017",
+  "0058": "TCEQ air emission event report 266756, 15 Sep 2017"
+ }
+}

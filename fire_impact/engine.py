@@ -6,12 +6,11 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from . import materials as mat
-from .case import fact, load_case, with_overrides
-from .deposition import deposition_bounds, fallout_table, three_way_check
-from .emissions import balance_checks, model, site_quantities
+from . import templates
+from .case import load_case, with_overrides
+from .deposition import deposition_bounds, fallout_table, three_way_check, uniform_deposition
 from .montecarlo import draw_parameters, summarise
-from .plume import emission_rates, screening_table
+from .plume import screening_table
 
 HEADLINE = ("CO2_t", "CO_t", "PM_t", "HF_t", "NiMnCo_t", "Li_t", "VOC_t", "NOx_t")
 LABELS = {
@@ -24,7 +23,9 @@ LABELS = {
     "P_t": "Phosphorus in particulate (t)", "Al_t": "Aluminium in particulate (t)",
     "heat_total_GJ": "Total heat released (GJ)", "burned_cells_t": "Burned cell mass (t)",
     "NiMnCo_inventory_t": "Ni+Mn+Co in burned cells (t)", "Li_inventory_t": "Lithium in burned cathode (t)",
-    "F_inventory_t": "Fluorine in burned cells (t)", "dioxin_mid_mgTEQ": "Dioxins at 400 ug TEQ/t (mg TEQ)",
+    "F_inventory_t": "Fluorine in burned cells (t)", "dioxin_mid_mgTEQ": "Dioxins, middle factor (mg TEQ)",
+    "dioxin_low_mgTEQ": "Dioxins, low factor (mg TEQ)", "dioxin_high_mgTEQ": "Dioxins, high factor (mg TEQ)",
+    "present_t": "Mass present (t)", "C_burned_t": "Carbon burned (t)",
 }
 
 
@@ -32,6 +33,7 @@ LABELS = {
 class Result:
     """Everything one run produces. Tables are pandas DataFrames."""
     case: dict
+    template: str
     site: dict
     cathode_fractions: dict
     central: dict
@@ -43,8 +45,12 @@ class Result:
     fallout: pd.DataFrame
     deposition: pd.DataFrame
     three_way: dict
+    comparisons: pd.DataFrame
+    phases: pd.DataFrame
     normalised: pd.DataFrame
     checks: dict
+    headline: tuple = ()
+    pollutants: dict = field(default_factory=dict)
     draws: dict = field(default_factory=dict, repr=False)
 
     def range_of(self, key):
@@ -62,9 +68,9 @@ class Result:
         facts = pd.DataFrame(self.case["facts"])
         return {
             "facts": facts, "parameters": params, "site": site, "inventory": self.inventory.reset_index(names="material"),
-            "emissions": self.montecarlo, "rates": rates, "plume": self.plume, "fallout": self.fallout,
-            "deposition": self.deposition, "three_way": self.three_way["table"], "normalised": self.normalised,
-            "checks": checks,
+            "emissions": self.montecarlo, "phases": self.phases, "rates": rates, "plume": self.plume,
+            "fallout": self.fallout, "deposition": self.deposition, "three_way": self.comparisons,
+            "normalised": self.normalised, "checks": checks,
         }
 
     def to_excel(self, target=None):
@@ -84,17 +90,37 @@ class Result:
         return buf.getvalue()
 
 
-def _normalised(central):
-    divisors = {"per t combusted": central["combusted_t"], "per t of burned rack mass": central["burned_rack_t"],
-                "per MWh burned": central["E_burned_MWh"]}
+def _normalised(central, divisors, indicators):
     rows = []
-    for key, label, unit in (("CO2_t", "CO2", "t"), ("CO_t", "CO", "kg"), ("PM_t", "PM", "kg"), ("HF_t", "HF", "kg"),
-                             ("NiMnCo_t", "Ni+Mn+Co", "kg"), ("Li_t", "Li", "kg")):
+    for key, label, unit in indicators:
         row = {"indicator": label, "total_t": central[key], "unit_of_ratios": unit}
         for name, div in divisors.items():
-            row[name] = central[key] / div * (1 if unit == "t" else 1000)
+            row[name] = central[key] / div * (1 if unit == "t" else 1000) if div else float("nan")
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def _comparisons(case, table):
+    """Estimate (5 to 95 %) against every measured and reported quantity the case holds."""
+    measured, reported = case.get("measured", {}), case.get("reported", {})
+    rows, first = [], None
+    mc = table.set_index("output")
+    for key in list(measured) + [k for k in reported if k not in measured]:
+        if key not in mc.index:
+            continue
+        est = {"low": float(mc.loc[key, "p5"]), "high": float(mc.loc[key, "p95"]), "central": float(mc.loc[key, "central"])}
+        m, r = measured.get(key), reported.get(key)
+        tw = three_way_check({**est, "source": "this calculation, 5 to 95 %"}, m, r)
+        rows.append({"output": key, "label": LABELS.get(key, key), "estimate_p5": est["low"], "estimate_central": est["central"],
+                     "estimate_p95": est["high"], "measured_low": (m or {}).get("low"), "measured_high": (m or {}).get("high"),
+                     "reported_low": (r or {}).get("low"), "reported_high": (r or {}).get("high"),
+                     "estimate_over_reported": est["central"] / r["high"] if r and r.get("high") else None,
+                     "agrees_with_measured": tw["estimate_vs_measured"], "agrees_with_reported": tw["estimate_vs_reported"],
+                     "measured_source": (m or {}).get("source", ""), "reported_source": (r or {}).get("source", "")})
+        first = first or tw
+    if first is None:
+        first = three_way_check({"low": None, "high": None})
+    return pd.DataFrame(rows), first
 
 
 def run_case(case, overrides=None, n=None, seed=None, keep_draws=False):
@@ -106,45 +132,50 @@ def run_case(case, overrides=None, n=None, seed=None, keep_draws=False):
     keep_draws keep the raw Monte Carlo arrays on the result (large)
     """
     case = with_overrides(load_case(case), overrides)
-    cathode = fact(case, "cathode")
-    w = mat.cathode_fractions(cathode)
-    metals = mat.reported_metals(cathode)
-    site = site_quantities(case)
-    fixed = case["fixed"]
+    t = templates.get(case["template"])
+    ctx = t.prepare(case)
+    site = ctx["site"]
 
     mode = {k: p["mode"] for k, p in case["parameters"].items()}
-    central, present, burned, carbon = model(mode, site, w, fixed)
-    inventory = pd.DataFrame({"present_in_burned_racks_t": present, "combusted_t": burned, "carbon_burned_t": carbon})
+    central, inv = t.run_model(mode, ctx, case)
+    inventory = pd.DataFrame(inv)
 
     mc = case.get("monte_carlo", {})
     n = int(n or mc.get("n", 50000))
     seed = mc.get("seed", 0) if seed is None else seed
     draws = draw_parameters(case["parameters"], n, seed)
-    outputs = model(draws, site, w, fixed)[0]
-    keys = (["combusted_t", "CO2_t", "CO_t", "PM_t", "soot_t", "cathode_PM_t", "VOC_t", "NOx_t", "HF_t", "NiMnCo_t"]
-            + [f"{el}_t" for el in metals]
-            + ["heat_total_GJ", "burned_cells_t", "NiMnCo_inventory_t", "Li_inventory_t", "F_inventory_t", "dioxin_mid_mgTEQ"])
+    outputs = t.run_model(draws, ctx, case)[0]
+    keys = t.output_keys(ctx)
     table, rho = summarise(central, draws, outputs, keys)
     table.insert(1, "label", [LABELS.get(k, k) for k in table["output"]])
 
-    pollutants = {"PM": "PM_t", "HF": "HF_t", "Ni+Mn+Co": "NiMnCo_t", "Li": "Li_t"}
-    plume, q_main, rate_values = screening_table(case, central, pollutants)
+    phases = t.phase_table(central, ctx, case) if hasattr(t, "phase_table") else pd.DataFrame()
+    event = dict(case["event"])
+    if event.get("phase") and not phases.empty:
+        row = phases.set_index("phase").loc[event["phase"]]
+        event["main_phase_hours"] = float(row["burn_hours"])
+        shares = {c: float(row[c]) / float(central[c]) for c in phases.columns if c in central and central[c]}
+        shares["heat_total_GJ"] = shares.get("CO2_t", 1.0)
+        event["_shares"] = shares
+    plume_case = {**case, "event": event}
+    plume, q_main, rate_values = screening_table(plume_case, central, t.POLLUTANTS)
     rates = {"main_phase_heat_release_MW": q_main / 1e6, **{f"{k}_g_s": v for k, v in rate_values.items()}}
 
-    tm_row = table.set_index("output").loc["NiMnCo_t"]
-    emitted = {"p5": float(tm_row["p5"]), "central": float(tm_row["central"]), "p95": float(tm_row["p95"])}
-    tm = sum(w.get(el, 0.0) for el in mat.TRANSITION_METALS)
-    deposition = (deposition_bounds(case["deposition"], emitted, w.get("Ni", 0.0) / tm)
-                  if "deposition" in case and tm > 0 else pd.DataFrame())
+    deposition = pd.DataFrame()
+    if "deposition" in case:
+        tracer = t.deposition_tracer(case, table, ctx)
+        if tracer.get("share"):
+            deposition = deposition_bounds(case["deposition"], tracer["cases"], tracer["share"][1])
+        else:
+            deposition = uniform_deposition(case["deposition"], tracer)
     fallout = fallout_table(case["fallout"]) if "fallout" in case else pd.DataFrame()
-    measured = case.get("measured", {}).get("NiMnCo_t")
-    reported = case.get("reported", {}).get("NiMnCo_t")
-    three = three_way_check({"low": emitted["p5"], "high": emitted["p95"], "source": "this calculation, 5 to 95 %"},
-                            measured, reported)
+    comparisons, three = _comparisons(case, table)
 
     return Result(
-        case=case, site=site, cathode_fractions=w, central={k: float(v) for k, v in central.items()},
-        inventory=inventory, montecarlo=table, sensitivity=rho, rates=rates, plume=plume, fallout=fallout,
-        deposition=deposition, three_way=three, normalised=_normalised(central),
-        checks=balance_checks(central, w), draws=outputs if keep_draws else {},
+        case=case, template=t.ID, site=site, cathode_fractions=ctx.get("w", {}),
+        central={k: float(v) for k, v in central.items()}, inventory=inventory, montecarlo=table, sensitivity=rho,
+        rates=rates, plume=plume, fallout=fallout, deposition=deposition, three_way=three, comparisons=comparisons,
+        phases=phases, normalised=_normalised(central, t.normalisers(central), t.INDICATORS),
+        checks=t.checks(central, ctx), headline=t.HEADLINE, pollutants=t.POLLUTANTS,
+        draws=outputs if keep_draws else {},
     )

@@ -6,25 +6,13 @@ import copy
 import json
 from pathlib import Path
 
-REQUIRED_FACTS = (
-    "n_racks", "modules_per_rack", "rack_energy_kwh", "rack_mass_kg",
-    "cell_capacity_ah", "rack_capacity_ah", "rack_voltage_v", "cell_nominal_v", "cathode",
-)
-
-REQUIRED_PARAMETERS = (
-    "cell_mass_kg", "burned_share", "x_cathode", "x_graphite", "x_solvent", "x_lipf6",
-    "x_pvdf", "x_separator", "x_pouchpoly", "x_plastic_noncell", "b_plastic", "b_graphite",
-    "c_solvent", "y_CO_perC", "y_soot_perC", "f_voc", "f_HF", "f_cathode_airborne",
-    "ef_NOx", "hc_solvent",
-)
-
 
 class CaseError(ValueError):
     """The case file is missing something the calculation needs."""
 
 
-def load_case(source):
-    """Read a case from a path, a JSON string or a dict, and check it."""
+def load_case(source, fill_defaults=True):
+    """Read a case from a path, a JSON string or a dict, fill in its template's defaults, and check it."""
     if isinstance(source, dict):
         case = copy.deepcopy(source)
     elif isinstance(source, str) and source.lstrip().startswith("{"):
@@ -36,28 +24,32 @@ def load_case(source):
         case = json.loads(path.read_text(encoding="utf-8"))
     else:
         raise CaseError(f"Cannot read a case from {source!r}")
+    if fill_defaults:
+        from . import templates
+        case = templates.with_defaults(case)
     validate_case(case)
     return case
 
 
 def validate_case(case):
     """Raise CaseError with a plain message if the case cannot be calculated."""
+    from . import templates
+    try:
+        t = templates.get(case.get("template", templates.DEFAULT_TEMPLATE))
+    except ValueError as err:
+        raise CaseError(str(err)) from None
     facts = {f["key"]: f for f in case.get("facts", [])}
-    missing = [k for k in REQUIRED_FACTS if k not in facts or facts[k].get("value") in (None, "")]
+    missing = [k for k in t.REQUIRED_FACTS if k not in facts or facts[k].get("value") in (None, "")]
     if missing:
         raise CaseError("Missing facts: " + ", ".join(missing))
-    for key in REQUIRED_FACTS:
-        value = facts[key]["value"]
-        if key == "cathode":
-            from .materials import CATHODES
-            if value not in CATHODES:
-                raise CaseError(f"Unknown cathode '{value}'. Known: {', '.join(CATHODES)}")
-        elif isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            raise CaseError(f"Fact {key} must be a positive number, got {value!r}")
     pars = case.get("parameters", {})
-    missing = [k for k in REQUIRED_PARAMETERS if k not in pars]
+    missing = [k for k in t.REQUIRED_PARAMETERS if k not in pars]
     if missing:
         raise CaseError("Missing parameters: " + ", ".join(missing))
+    try:
+        t.validate(case, facts)
+    except ValueError as err:
+        raise CaseError(str(err)) from None
     for name, p in pars.items():
         lo, mode, hi = p["low"], p["mode"], p["high"]
         if not lo <= mode <= hi:

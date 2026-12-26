@@ -245,7 +245,7 @@ def check_proposal(raw, facts_by_key, source):
     else:
         p.checks.append("QUOTE NOT FOUND in source")
         found = False
-    numeric = isinstance(fact.get("value"), (int, float)) and not isinstance(fact.get("value"), bool)
+    numeric = not (isinstance(fact.get("value"), str) or fact.get("unit") == "type")
     if numeric:
         number = parse_number(p.value_text)
         if number is None:

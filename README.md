@@ -17,43 +17,61 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-A browser tab opens with four pages:
+The page follows the order of the work:
 
-1. **Fact sheet**: the event facts with basis, source and review status, all editable.
-2. **Assumptions and results**: sliders for the main assumptions, emissions with
-   5 to 95 % ranges, the three-way check and the sensitivity ranking.
-3. **Plume and deposition**: editable weather scenarios, ground-level
-   concentration by distance, particle fallout and soil loading bounds.
-4. **Export**: result tables as Excel or CSV, and the current case as JSON.
-5. **Sources**: paste links, upload PDFs or paste text. Claude reads each document
-   once and proposes values for the fact sheet with a verbatim quote and location.
-   Code checks that the quote occurs in the document and that the value is in the
-   quote, parses the number and converts a few units (lb to kg, MWh to kWh). You
-   tick the rows to accept; they land on page 1 with status "needs review".
+0. **Start**: open a saved event (Moss Landing 2025, Arkema Crosby 2017) or describe a
+   new one. A new event starts from a template with its assumption ranges and scenario
+   settings filled in; its facts are empty.
+1. **Sources**: Claude searches the web for documents about the event (investigation
+   reports, regulator records, specifications, papers, filings), or you paste links,
+   upload PDFs or paste text. Claude reads each document once and proposes values
+   for the fact sheet, each with a verbatim quote and location. Code checks that the
+   quote occurs in the document and that the value is in the quote, parses the number
+   and converts a few units. You tick the rows to accept; they land on page 2 as
+   "needs review". The model never computes: it copies what the document says.
+2. **Fact sheet**: the facts with basis, source and review status. For the listed-
+   materials template also the materials with their emission factors and the fire
+   phases. Assumption ranges and the dispersion settings are in expanders.
+3. **Assumptions and results**: sliders, emissions with 5 to 95 % ranges, results by
+   fire phase, the three-way check against measured and reported values, sensitivity.
+4. **Plume and deposition**: editable weather scenarios, ground-level concentration
+   by distance, coarse-particle fallout, soil loading bounds.
+5. **Export**: the case file (to reopen on page 0), result tables as Excel or CSV.
 
-## Turning on page 5
+## Templates
 
-Page 5 stays off until both settings exist, in `.streamlit/secrets.toml` locally
+A case names its template. The template's Python module is the emission model; its
+JSON file in `fire_impact/templates/` holds defaults that a case may override.
+
+| Template | Model | Checked against |
+|---|---|---|
+| `bess_lithium_ion` | element balance from cell counts and cathode chemistry (C, F, Ni, Mn, Co, Li) | MOSS25 case study, every table |
+| `material_inventory` | emission factors per listed material, CO2 by carbon balance, fires in phases | ARK17 case study, every table |
+
+For a new `material_inventory` event, list the materials on page 2 (a small factor
+library is included) and give each a mass: a number or an expression over fact keys
+and parameter names, so the Monte Carlo can vary it.
+
+## Turning on page 1
+
+Page 1 stays off until both settings exist, in `.streamlit/secrets.toml` locally
 or under Settings > Secrets on Streamlit Community Cloud:
 
 ```toml
 ANTHROPIC_API_KEY = "sk-ant-..."      # from platform.claude.com/settings/keys
 APP_PASSWORD = "choose a password"   # asked once per browser session
-DAILY_CAP_USD = 2.0                  # optional; extraction stops at this daily spend
+DAILY_CAP_USD = 2.0                  # optional; searching and reading stop at this daily spend
 ```
 
 Never put the key in `app.py` or in the repository. `.gitignore` excludes
 `.streamlit/secrets.toml` and the `.cache/` folder.
 
-What a call costs: one document of 30k tokens read by `claude-haiku-5-5` is about
-$0.005 at the prices in `fire_impact/extract.py` (checked 2026-12-24); the page
-shows the estimate before each call and the actual cost after. A document already
-read is served from `.cache/extract/` at no cost. On Community Cloud that cache
-and the daily counter are lost when the app reboots.
-
-The model never computes: it copies values as written. Anything it could not
-quote verbatim, or whose unit code cannot convert, is shown unticked with the
-reason in the "checks" column.
+Costs at the prices in `fire_impact/extract.py` and `search.py` (checked 2026-12-24):
+a web search run of 8 searches is about $0.08 plus tokens; reading one document of
+30k tokens with `claude-haiku-5-5` is about $0.005. The page shows the estimate
+before each call and the actual cost after. A document already read is served from
+`.cache/extract/` at no cost. On Community Cloud that cache and the daily counter are
+lost when the app reboots.
 
 ## Using the engine without the page
 
@@ -88,15 +106,18 @@ fire_impact/
   emissions.py          M0 inventory and M1 emissions by element balance
   montecarlo.py         triangular draws, percentiles, rank sensitivity
   plume.py              M3 Briggs plume rise and Gaussian plume
-  extract.py            step 2: sources, Claude call, quote checks, spend ledger
+  extract.py            reading documents: sources, Claude call, quote checks, spend ledger
+  search.py             finding documents with Claude's web search tool
+  templates/            event templates: emission models and their default settings
   deposition.py         particle fallout, deposition bounds, three-way check
   engine.py             run_case and the Result object
-tests/                  self-checks against the MOSS25 tables
+tests/                  self-checks against the MOSS25 and ARK17 tables, the page, search and extraction
 ```
 
-## A new event
+## A new event by hand
 
-Copy `cases/moss_landing_2025.json`, rename it and change:
+Use page 0, or copy `cases/moss_landing_2025.json` or `cases/arkema_crosby_2017.json`,
+rename it and change:
 
 - `facts`: counts, masses and chemistry of what burned, each with its basis
   (reported, measured or estimated), source and status.
@@ -109,12 +130,13 @@ event numbers, so nothing else needs to change.
 
 ## What is and is not covered
 
-Covered: burned inventory (M0), air emissions of CO2, CO, soot, VOC, NOx, HF,
-cathode metals and lithium (M1), screening dispersion and deposition (M3),
-normalised results and the three-way check (M5).
+Covered: burned inventory (M0), air emissions (M1), screening dispersion and
+deposition (M3), normalised results and the three-way check (M5), finding and
+reading documents.
 
-Not covered yet: suppression water and runoff (M2) and post-fire burden (M4),
-which in the MOSS25 study were assembled from agency data rather than calculated.
+Not covered yet: suppression water and runoff (M2), post-fire burden (M4), which
+in both case studies were assembled from agency data rather than calculated, and
+the written report (step 3 of the site).
 
 The template is a lithium-ion battery storage fire. Cathodes NMC111, NMC532,
 NMC622, NMC811, NCA and LFP are defined by formula; only NMC532 has been

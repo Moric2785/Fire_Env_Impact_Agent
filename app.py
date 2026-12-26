@@ -1,58 +1,61 @@
 """Fire Impact Workbench: a Streamlit front end for the fire_impact engine.
 
 Start it with:   streamlit run app.py
-Pages 1 to 4 never call a language model; every number comes from the engine.
-Page 5 (Sources) calls Claude to read documents, only when an API key and a
-password are set in Streamlit secrets (or the environment):
+
+Flow: 0 Start (pick a saved event or describe a new one) -> 1 Sources (Claude
+searches the web, or you give links and PDFs; Claude reads them and proposes
+facts with quotes) -> 2 Fact sheet (you check and confirm) -> 3 to 5 results,
+dispersion and export. Pages 2 to 5 never call a model; every number comes
+from the engine. Page 1 calls Claude only when these are set in Streamlit
+secrets (or the environment):
 
     ANTHROPIC_API_KEY = "sk-ant-..."
     APP_PASSWORD = "choose a password"
     DAILY_CAP_USD = 2.0          # optional, default 2.0
 """
 import copy
+import hmac
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from fire_impact import LABELS, CaseError, load_case, run_case
+from fire_impact import LABELS, CaseError, load_case, run_case, templates
 from fire_impact import extract as ex
+from fire_impact import search as sx
 from fire_impact.plume import centreline_profile
 
 ROOT = Path(__file__).parent
 CASE_DIR = ROOT / "cases"
-HEADLINE = ["CO2_t", "PM_t", "HF_t", "NiMnCo_t", "Li_t", "CO_t"]
-SLIDER_GROUPS = {
-    "Inventory": {
-        "burned_share": "Burned share of modules",
-        "cell_mass_kg": "Mass of one cell (kg)",
-        "x_cathode": "Cathode share of cell mass",
-    },
-    "Combustion": {
-        "b_graphite": "Share of graphite oxidised",
-        "y_CO_perC": "CO yield (kg per kg carbon burned)",
-        "y_soot_perC": "Soot yield (kg per kg carbon burned)",
-    },
-    "Release fractions": {
-        "f_cathode_airborne": "Cathode leaving site as particulate",
-        "f_HF": "Fluorine converted to HF gas",
-        "f_voc": "Solvent escaping unburned",
-    },
-}
+CACHE_DIR = ROOT / ".cache"
+GREEN, AMBER, GREY = "#0B5D57", "#B45309", "#55615E"
 
 st.set_page_config(page_title="Fire Impact Workbench", layout="wide")
 
 
-# ----------------------------------------------------------------- state
+# ----------------------------------------------------------------- helpers
+def secret(name, default=None):
+    """A setting from Streamlit secrets, else the environment, else the default."""
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:  # no secrets file at all
+        pass
+    return os.environ.get(name, default)
+
+
 def set_case(case, name):
     st.session_state.case = case
     st.session_state.saved = copy.deepcopy(case)
     st.session_state.case_name = name
     st.session_state.ver = st.session_state.get("ver", 0) + 1
+    st.session_state.extractions = []
+    st.session_state.search = None
 
 
 def bump():
@@ -94,7 +97,11 @@ def fmt(v):
 
 
 def parse_value(text):
+    if text is None or (isinstance(text, float) and math.isnan(text)):
+        return None
     text = str(text).strip()
+    if text in ("", "None", "nan"):
+        return None
     try:
         number = float(text.replace(",", ""))
         return int(number) if number.is_integer() and "." not in text else number
@@ -102,308 +109,129 @@ def parse_value(text):
         return text
 
 
-# ----------------------------------------------------------------- sidebar
+def case_label(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("name", path.name)
+    except (OSError, ValueError):
+        return path.name
+
+
+def missing_facts(case):
+    return [f["key"] for f in case["facts"] if f.get("value") in (None, "")]
+
+
+# ----------------------------------------------------------------- state and sidebar
 case_files = sorted(CASE_DIR.glob("*.json"))
 if "case" not in st.session_state:
-    set_case(load_case(case_files[0]), case_files[0].name)
-
-with st.sidebar:
-    st.header("Case")
-    names = [p.name for p in case_files]
-    picked = st.selectbox("Saved cases", names, index=names.index(st.session_state.case_name) if st.session_state.case_name in names else 0)
-    if st.button("Load this case"):
-        set_case(load_case(CASE_DIR / picked), picked)
-        st.rerun()
-    upload = st.file_uploader("Or open a case file", type="json")
-    if upload is not None and st.session_state.get("upload_id") != upload.file_id:
-        st.session_state.upload_id = upload.file_id
-        try:
-            set_case(load_case(upload.getvalue().decode("utf-8")), upload.name)
-            st.rerun()
-        except (CaseError, ValueError) as err:
-            st.error(f"Could not open {upload.name}: {err}")
-    if st.button("Reset to the loaded case"):
-        set_case(copy.deepcopy(st.session_state.saved), st.session_state.case_name)
-        st.rerun()
-    st.divider()
-    default_n = int(st.session_state.case.get("monte_carlo", {}).get("n", 50000))
-    options = sorted({5000, 20000, 50000, default_n})
-    n_draws = st.select_slider("Monte Carlo draws", options=options, value=default_n,
-                               help="Fewer draws recalculate faster; the ranges get slightly noisier.")
-    st.caption("Pages 1 to 4 make no model calls; every number is computed by the engine. "
-               "Page 5 calls Claude to read documents.")
+    first = next((p for p in case_files if "moss" in p.name), case_files[0])
+    set_case(load_case(first), first.name)
 
 case = st.session_state.case
-result = compute(json.dumps(case, sort_keys=False), n_draws)
-saved = compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws)
+tmpl = templates.get(case["template"])
+missing = missing_facts(case)
+result = saved = None
+engine_error = None
+if not missing:
+    try:
+        default_n = int(case.get("monte_carlo", {}).get("n", 50000))
+    except (TypeError, ValueError):
+        default_n = 50000
+
+with st.sidebar:
+    st.header(case.get("name", st.session_state.case_name))
+    st.caption(f"Template: {tmpl.NAME}")
+    n_conf = sum(1 for f in case["facts"] if f.get("status") == "confirmed")
+    st.write(f"Facts: {len(case['facts'])} listed, {n_conf} confirmed, {len(missing)} missing.")
+    if missing:
+        st.warning("Fill the missing facts on page 2 (or let page 1 find them) to calculate: " + ", ".join(missing))
+    st.divider()
+    if not missing:
+        options = sorted({5000, 20000, 50000, default_n})
+        n_draws = st.select_slider("Monte Carlo draws", options=options, value=default_n,
+                                   help="Fewer draws recalculate faster; the ranges get slightly noisier.")
+    st.caption("Pages 2 to 5 make no model calls; every number is computed by the engine. "
+               "Page 1 calls Claude to search and read documents.")
+
+if not missing:
+    try:
+        result = compute(json.dumps(case, sort_keys=False), n_draws)
+        saved = compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws) if not missing_facts(st.session_state.saved) else result
+    except CaseError as err:
+        engine_error = str(err)
 
 st.title("Fire Impact Workbench")
-st.subheader(case.get("name", st.session_state.case_name))
-tab_facts, tab_results, tab_plume, tab_export, tab_sources = st.tabs(
-    ["1 Fact sheet", "2 Assumptions and results", "3 Plume and deposition", "4 Export", "5 Sources"])
-
-# ----------------------------------------------------------------- 1 fact sheet
-with tab_facts:
-    facts = case["facts"]
-    n_review = sum(1 for f in facts if f.get("status") != "confirmed")
-    st.write(f"{len(facts)} facts, {len(facts) - n_review} confirmed, {n_review} to review. "
-             "Edit a value, its basis or its status directly in the table.")
-
-    def facts_table():
-        df = pd.DataFrame(case["facts"])
-        df["value"] = df["value"].astype(str)
-        return df[["key", "label", "value", "unit", "basis", "source", "status"]]
-
-    edited = st.data_editor(
-        editor_base("facts", facts_table), key=f"facts_editor_{st.session_state.ver}", hide_index=True, num_rows="fixed",
-        disabled=["key"],
-        column_config={
-            "key": st.column_config.TextColumn("Key", help="Name the engine uses"),
-            "label": "Fact", "value": "Value", "unit": "Unit", "source": "Source",
-            "basis": st.column_config.SelectboxColumn("Basis", options=["reported", "measured", "estimated"], required=True),
-            "status": st.column_config.SelectboxColumn("Status", options=["confirmed", "needs review"], required=True),
-        })
-    new_facts = [{**row, "value": parse_value(row["value"])} for row in edited.to_dict("records")]
-    if new_facts != case["facts"]:
-        candidate = copy.deepcopy(case)
-        candidate["facts"] = new_facts
-        if try_apply(candidate):
-            st.rerun()
-
-    st.markdown("**What follows from the facts**")
-    site = result.site
-    cols = st.columns(5)
-    cols[0].metric("Modules", f"{site['n_modules']:,}")
-    cols[1].metric("Cells", f"{site['n_cells']:,}")
-    cols[2].metric("Nameplate energy", f"{site['energy_mwh']:,.0f} MWh")
-    cols[3].metric("Rack mass", f"{site['rack_mass_t']:,.0f} t")
-    if "burned_share_from_counts" in site:
-        cols[4].metric("Burned share from counts", f"{100 * site['burned_share_from_counts']:.1f} %",
-                       help=f"{site['modules_burned']:,} of {site['n_modules']:,} modules. "
-                            "The calculation uses the burned-share assumption on the next page.")
-
-    with st.expander("Assumption ranges (low, most likely, high) for all inputs"):
-        st.write("Each uncertain input is a triangular distribution. The sliders on the next page move the most likely value.")
-
-        def par_table():
-            return pd.DataFrame([{"parameter": k, "low": p["low"], "mode": p["mode"], "high": p["high"],
-                                  "unit": p.get("unit", ""), "note": p.get("note", "")} for k, p in case["parameters"].items()])
-
-        ep = st.data_editor(
-            editor_base("pars", par_table), key=f"pars_editor_{st.session_state.ver}", hide_index=True, num_rows="fixed",
-            disabled=["parameter", "unit"],
-            column_config={"parameter": "Input", "low": st.column_config.NumberColumn("Low", format="%.4g"),
-                           "mode": st.column_config.NumberColumn("Most likely", format="%.4g"),
-                           "high": st.column_config.NumberColumn("High", format="%.4g"), "unit": "Unit", "note": "Basis"})
-        candidate = copy.deepcopy(case)
-        changed = False
-        for row in ep.to_dict("records"):
-            p = candidate["parameters"][row["parameter"]]
-            for col in ("low", "mode", "high"):
-                if row[col] is not None and float(row[col]) != float(p[col]):
-                    p[col] = float(row[col])
-                    changed = True
-            if (row["note"] or "") != p.get("note", ""):
-                p["note"] = row["note"] or ""
-                changed = True
-        if changed and try_apply(candidate):
-            st.rerun()
-
-# ----------------------------------------------------------------- 2 assumptions and results
-def on_slider(name):
-    st.session_state.case["parameters"][name]["mode"] = float(st.session_state[f"s_{name}"])
-    bump()
+tab_start, tab_sources, tab_facts, tab_results, tab_plume, tab_export = st.tabs(
+    ["0 Start", "1 Sources", "2 Fact sheet", "3 Assumptions and results", "4 Plume and deposition", "5 Export"])
 
 
-with tab_results:
-    left, right = st.columns([1, 2], gap="large")
+def need_result():
+    """Pages 3 to 5 need a calculable case."""
+    if result is not None:
+        return True
+    if engine_error:
+        st.error(f"The engine cannot run this case: {engine_error}")
+    else:
+        st.info("This event is not ready to calculate. Missing facts: " + ", ".join(missing)
+                + ". Let page 1 find them from documents, or type them on page 2.")
+    return False
+
+
+# ----------------------------------------------------------------- 0 start
+with tab_start:
+    st.write("Pick a saved event, or describe a new one. A new event starts from a template: its assumption ranges and "
+             "scenario settings are filled in, its facts are empty until documents are read (page 1) or you type them (page 2).")
+    left, right = st.columns(2, gap="large")
     with left:
-        st.markdown("**Assumptions**")
-        st.caption("Move a slider and every result updates. The slider sets the most likely value; "
-                   "its ends are the low and high of the range.")
-        for group, items in SLIDER_GROUPS.items():
-            st.markdown(f"*{group}*")
-            for name, label in items.items():
-                p = case["parameters"][name]
-                span = p["high"] - p["low"]
-                if span <= 0:
-                    st.write(f"{label}: fixed at {p['mode']:g}")
-                    continue
-                step = 10 ** math.floor(math.log10(span / 100))
-                decimals = max(0, -int(math.floor(math.log10(step))))
-                st.session_state[f"s_{name}"] = float(p["mode"])
-                st.slider(label, min_value=float(p["low"]), max_value=float(p["high"]), step=step,
-                          format=f"%.{decimals}f", key=f"s_{name}", help=p.get("note"),
-                          on_change=on_slider, args=(name,))
-    with right:
-        st.markdown("**Emissions to air**")
-        cols = st.columns(3)
-        for i, key in enumerate(HEADLINE):
-            central, p5, p95 = result.range_of(key)
-            base = saved.central[key]
-            delta = None if abs(central - base) < 1e-9 * max(1.0, abs(base)) else f"{central - base:+,.1f} t vs loaded case"
-            with cols[i % 3]:
-                st.metric(LABELS[key].replace(" (t)", ""), f"{fmt(central)} t", delta=delta, delta_color="off", border=True)
-                st.caption(f"5 to 95 %: {fmt(p5)} to {fmt(p95)} t")
-        st.caption("Large number: every input at its most likely value. Range: 5 % to 95 % of the Monte Carlo draws. "
-                   "Metals are element mass, not a compound.")
-
-        st.markdown("**Three-way check: Ni+Mn+Co leaving the site**")
-        tw = result.three_way["table"].dropna(subset=["low", "high"])
-        verdict = result.three_way["estimate_vs_measured"]
-        if verdict is True:
-            st.success("The estimated range and the measured range overlap.")
-        elif verdict is False:
-            st.warning("The estimated range and the measured range do not overlap. Revisit the release fraction or the facts.")
-        else:
-            st.info("This case has no measured value to compare with.")
-        chart = alt.Chart(tw).mark_bar(height=22, cornerRadius=4).encode(
-            x=alt.X("low:Q", title="Tonnes", scale=alt.Scale(zero=True)), x2="high:Q",
-            y=alt.Y("basis:N", title=None, sort=["estimate", "measured", "reported"], axis=alt.Axis(labelFontSize=13)),
-            color=alt.Color("basis:N", legend=None, scale=alt.Scale(domain=["estimate", "measured", "reported"],
-                                                                     range=["#0B5D57", "#B45309", "#55615E"])),
-            tooltip=["basis", alt.Tooltip("low:Q", format=".2f"), alt.Tooltip("high:Q", format=".2f"), "source"],
-        ).properties(height=alt.Step(38))
-        st.altair_chart(chart)
-        measured = case.get("measured", {}).get("NiMnCo_t")
-        if measured:
-            st.caption(f"Measured: {measured.get('label', '')}, {measured['low']:g} to {measured['high']:g} t. {measured.get('source', '')}")
-
-        st.markdown("**What drives the result**")
-        outputs = list(result.sensitivity.columns)
-        pick = st.selectbox("Output", outputs, index=outputs.index("NiMnCo_t"), format_func=lambda k: LABELS.get(k, k))
-        rho = result.sensitivity[pick].sort_values(key=abs, ascending=False).head(8).reset_index()
-        rho.columns = ["input", "rank_correlation"]
-        rho["input"] = rho["input"].map(lambda k: case["parameters"][k].get("note", k).split(";")[0])
-        bars = alt.Chart(rho).mark_bar(color="#0B5D57").encode(
-            x=alt.X("rank_correlation:Q", title="Rank correlation with the output", scale=alt.Scale(domain=[-1, 1])),
-            y=alt.Y("input:N", sort=None, title=None, axis=alt.Axis(labelLimit=320)),
-            tooltip=["input", alt.Tooltip("rank_correlation:Q", format="+.2f")]).properties(height=alt.Step(26))
-        st.altair_chart(bars)
-
-    st.markdown("**All outputs**")
-    table = result.montecarlo.drop(columns=["output"]).rename(
-        columns={"label": "Output", "central": "Central", "p5": "5 %", "p50": "50 %", "p95": "95 %", "top_inputs": "Most influential inputs"})
-    st.dataframe(table, hide_index=True, column_config={c: st.column_config.NumberColumn(format="%.2f") for c in ("Central", "5 %", "50 %", "95 %")})
-    worst = max(abs(v) for v in result.checks.values())
-    if worst < 1e-6:
-        st.caption(f"Self-check passed: the carbon balance and the cathode element balance close (largest residual {worst:.1e} t).")
-    else:
-        st.error(f"Self-check failed: a balance does not close (residual {worst:.3g} t).")
-
-# ----------------------------------------------------------------- 3 plume and deposition
-with tab_plume:
-    r = result.rates
-    cols = st.columns(5)
-    cols[0].metric("Main-phase heat release", f"{r['main_phase_heat_release_MW']:,.0f} MW")
-    for i, name in enumerate(["PM", "HF", "Ni+Mn+Co", "Li"], start=1):
-        cols[i].metric(f"{name} rate", f"{r[name + '_g_s']:,.0f} g/s")
-    st.caption("Screening level: a buoyant point source with Briggs plume rise and a Gaussian plume. "
-               "It gives orders of magnitude by distance, not concentrations at an address.")
-
-    st.markdown("**Weather scenarios**")
-
-    def scenario_table():
-        return pd.DataFrame(case.get("weather_scenarios", []))[["id", "label", "heat_release_mw", "stability", "wind_m_s", "plume_rise"]]
-
-    es = st.data_editor(
-        editor_base("scen", scenario_table), key=f"scen_editor_{st.session_state.ver}", hide_index=True, num_rows="fixed",
-        disabled=["id"],
-        column_config={
-            "id": "ID", "label": "Scenario",
-            "heat_release_mw": st.column_config.NumberColumn("Heat release (MW)", help="Leave empty to use the main-phase rate", min_value=0.0),
-            "stability": st.column_config.SelectboxColumn("Stability class", options=list("ABCDEF"), required=True),
-            "wind_m_s": st.column_config.NumberColumn("Wind (m/s)", min_value=0.5, max_value=20.0, required=True),
-            "plume_rise": st.column_config.CheckboxColumn("Plume rise"),
-        })
-    new_sc = []
-    for row in es.to_dict("records"):
-        hr = row["heat_release_mw"]
-        new_sc.append({"id": row["id"], "label": row["label"],
-                       "heat_release_mw": None if hr is None or pd.isna(hr) or hr == 0 else float(hr),
-                       "stability": row["stability"], "wind_m_s": float(row["wind_m_s"]), "plume_rise": bool(row["plume_rise"])})
-    old_sc = [{**s, "heat_release_mw": None if not s.get("heat_release_mw") else float(s["heat_release_mw"]),
-               "wind_m_s": float(s["wind_m_s"]), "plume_rise": bool(s.get("plume_rise", True))} for s in case.get("weather_scenarios", [])]
-    if new_sc != old_sc:
-        candidate = copy.deepcopy(case)
-        candidate["weather_scenarios"] = new_sc
-        if try_apply(candidate):
+        st.markdown("**Saved events**")
+        labels = {p.name: case_label(p) for p in case_files}
+        picked = st.selectbox("Event", [p.name for p in case_files], format_func=lambda n: labels[n],
+                              index=[p.name for p in case_files].index(st.session_state.case_name)
+                              if st.session_state.case_name in labels else 0)
+        if st.button("Open this event", type="primary"):
+            set_case(load_case(CASE_DIR / picked), picked)
             st.rerun()
+        upload = st.file_uploader("Or open a case file (JSON) saved from page 5", type="json")
+        if upload is not None and st.session_state.get("upload_id") != upload.file_id:
+            st.session_state.upload_id = upload.file_id
+            try:
+                set_case(load_case(upload.getvalue().decode("utf-8")), upload.name)
+                st.rerun()
+            except (CaseError, ValueError) as err:
+                st.error(f"Could not open {upload.name}: {err}")
+        if st.button("Reset the current event to how it was opened"):
+            set_case(copy.deepcopy(st.session_state.saved), st.session_state.case_name)
+            st.rerun()
+    with right:
+        st.markdown("**New event**")
+        with st.form("new_event"):
+            name = st.text_input("Event name, date and place", placeholder="Gateway Energy Storage fire, Otay Mesa, California, 15 May 2024")
+            tid = st.selectbox("Template", list(templates.TEMPLATES), format_func=lambda t: templates.TEMPLATES[t].NAME,
+                               help="Lithium-ion storage: element balance from the cell chemistry. Listed materials: "
+                                    "emission factors per material (chemical plant, warehouse, vehicle fires).")
+            if st.form_submit_button("Create"):
+                if not name.strip():
+                    st.error("Give the event a name.")
+                else:
+                    event_id = re.sub(r"[^A-Za-z0-9]+", "_", name.strip())[:40].strip("_").upper() or "EVENT"
+                    set_case(templates.new_case(tid, name.strip(), event_id), f"{event_id}.json")
+                    st.rerun()
+        st.caption("Next: page 1 to search the web and read documents, or page 2 to type the facts.")
 
-    c1, c2 = st.columns(2)
-    ids = [s["id"] for s in case["weather_scenarios"]]
-    sid = c1.selectbox("Scenario to plot", ids, index=min(2, len(ids) - 1),
-                       format_func=lambda i: next(s["label"] for s in case["weather_scenarios"] if s["id"] == i))
-    pol = c2.selectbox("Pollutant", ["PM", "HF", "Ni+Mn+Co", "Li"])
-    pollutants = {"PM": "PM_t", "HF": "HF_t", "Ni+Mn+Co": "NiMnCo_t", "Li": "Li_t"}
-    profile, height = centreline_profile(case, result.central, pollutants, sid, pol)
-    peak = profile.loc[profile["ug_m3"].idxmax()]
-    st.write(f"Effective plume height {height:,.0f} m. Highest ground-level centreline value within 40 km: "
-             f"{fmt(float(peak['ug_m3']))} ug/m3 at {peak['distance_km']:.1f} km.")
-    shown = profile[profile["ug_m3"] > max(float(peak["ug_m3"]) * 1e-6, 1e-12)]
-    if len(shown) > 1:
-        line = alt.Chart(shown).mark_line(color="#0B5D57").encode(
-            x=alt.X("distance_km:Q", title="Distance downwind (km)"),
-            y=alt.Y("ug_m3:Q", title=f"{pol} at ground level (ug/m3)", scale=alt.Scale(type="log")),
-            tooltip=[alt.Tooltip("distance_km:Q", format=".1f"), alt.Tooltip("ug_m3:Q", format=".3g")]).properties(height=280)
-        st.altair_chart(line)
-    else:
-        st.info("The plume stays aloft: ground-level values are effectively zero out to 40 km.")
-
-    st.markdown(f"**Ground-level centreline {pol} by scenario (ug/m3)**")
-    grid = result.plume[result.plume["pollutant"] == pol].drop(columns=["pollutant"])
-    dist_cols = [c for c in grid.columns if c.endswith(" km")]
-    st.dataframe(grid.rename(columns={"scenario": "Scenario", "H_m": "Plume height (m)"}), hide_index=True,
-                 column_config={c: st.column_config.NumberColumn(format="%.3g") for c in dist_cols})
-
-    with st.expander("Coarse-particle fallout: settling velocity and landing distance"):
-        st.dataframe(result.fallout, hide_index=True,
-                     column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.fallout.columns if c not in ("d_um", "density")})
-    with st.expander("Soil loading if the emitted Ni+Mn+Co spread evenly over an area"):
-        st.dataframe(result.deposition, hide_index=True,
-                     column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.deposition.columns if c not in ("area", "case")})
-
-# ----------------------------------------------------------------- 4 export
-with tab_export:
-    st.write("Download the current inputs and every result table. The case file can be opened again from the sidebar.")
-    cid = case.get("id", "case")
-    c1, c2, c3 = st.columns(3)
-    c1.download_button("Result tables (Excel)", result.to_excel(), file_name=f"{cid}_results.xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    c2.download_button("Result tables (CSV, zipped)", result.to_csv_zip(), file_name=f"{cid}_tables.zip", mime="application/zip")
-    c3.download_button("Case file (JSON)", json.dumps(case, indent=2, ensure_ascii=False), file_name=f"{cid}_case.json", mime="application/json")
-    st.markdown("**Normalised results**")
-    st.dataframe(result.normalised, hide_index=True,
-                 column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.normalised.columns if c not in ("indicator", "unit_of_ratios")})
-    st.caption("Ratios are in the unit shown per tonne combusted, per tonne of burned rack mass and per MWh burned.")
-
-# ----------------------------------------------------------------- 5 sources
-def secret(name, default=None):
-    """A setting from Streamlit secrets, else the environment, else the default."""
-    try:
-        if name in st.secrets:
-            return st.secrets[name]
-    except Exception:  # no secrets file at all
-        pass
-    return os.environ.get(name, default)
-
-
-CACHE_DIR = ROOT / ".cache"
-
+# ----------------------------------------------------------------- 1 sources
 with tab_sources:
-    st.write("Paste links or upload PDFs. Claude reads each document once and proposes values for the fact sheet, "
-             "each with a verbatim quote and its location. Code checks that the quote occurs in the document and that "
-             "the value is in the quote. You accept or reject every row; accepted rows land on page 1 as 'needs review'.")
+    st.write("Three ways in: let Claude **search the web** for documents about this event; **paste links**; **upload PDFs** "
+             "or text. Claude then reads each document once and proposes values for the fact sheet, each with a verbatim "
+             "quote and location. Code checks that the quote occurs in the document and that the value is in the quote. "
+             "You accept or reject every row; accepted rows go to page 2 as 'needs review'.")
     api_key = secret("ANTHROPIC_API_KEY")
     password = secret("APP_PASSWORD")
     cap = float(secret("DAILY_CAP_USD", 2.0))
     enabled = bool(api_key) and bool(password)
     if not enabled:
-        st.info("Extraction is off because ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit secrets. "
-                "Pages 1 to 4 work without them.")
+        st.info("Searching and reading are off because ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit "
+                "secrets. The other pages work without them.")
     elif not st.session_state.get("authed"):
-        import hmac
-        pw = st.text_input("Password for extraction", type="password")
+        pw = st.text_input("Password for searching and reading", type="password", key="pw")
         if pw and hmac.compare_digest(pw, str(password)):
             st.session_state.authed = True
             st.rerun()
@@ -416,10 +244,58 @@ with tab_sources:
         c1, c2 = st.columns([1, 2])
         model = c1.selectbox("Model", ex.MODELS, help="Haiku costs about a twentieth of Sonnet. Use Sonnet for dense or messy documents.")
         c2.metric("Spent today", f"${ledger.today():.3f}", help=f"Daily cap ${cap:.2f}, set by DAILY_CAP_USD in secrets.")
-        urls = st.text_area("Links, one per line", placeholder="https://...")
+        client = None
+        try:
+            client = ex.make_client(api_key)
+        except ex.ExtractError as err:
+            st.error(str(err))
+
+        # --- web search
+        st.markdown("**A. Search the web**")
+        s1, s2 = st.columns([3, 1])
+        query = s1.text_input("Event to search for", value=case.get("name", ""))
+        max_searches = s2.number_input("Searches at most", 2, 15, 8)
+        hint = st.text_input("What the study needs (optional)", placeholder="quantity of product that burned, number of trailers, burning time, reported emissions, air monitoring")
+        est = sx.estimate_search_cost(model, max_searches)
+        if st.button(f"Search (about ${est:.2f} at most)", disabled=client is None):
+            if not ledger.can_spend(est):
+                st.error(f"Not run: today's spend ${ledger.today():.3f} plus about ${est:.2f} would pass the ${cap:.2f} cap.")
+            else:
+                with st.spinner("Searching..."):
+                    try:
+                        outcome = sx.find_sources(query, client, model=model, max_searches=int(max_searches), extra_hint=hint)
+                    except RuntimeError as err:
+                        st.error(str(err))
+                        outcome = None
+                if outcome is not None:
+                    ledger.add(outcome.cost_usd)
+                    st.session_state.search = outcome
+                    st.rerun()
+        outcome = st.session_state.get("search")
+        if outcome is not None:
+            st.caption(f"{outcome.n_searches} searches, ${outcome.cost_usd:.3f}. Queries: " + "; ".join(q for q in outcome.queries_run if q))
+            if outcome.summary:
+                st.write(outcome.summary)
+            cand = pd.DataFrame([{"read": c.picked_by_model and c.priority <= 2, "priority": c.priority, "type": c.type,
+                                  "title": c.title, "publisher": c.publisher, "date": c.date or c.page_age, "why": c.why, "url": c.url}
+                                 for c in outcome.candidates])
+            picked_df = st.data_editor(cand, key=f"cand_{st.session_state.ver}", hide_index=True, num_rows="fixed",
+                                       disabled=[c for c in cand.columns if c != "read"],
+                                       column_config={"read": st.column_config.CheckboxColumn("Read"),
+                                                      "url": st.column_config.LinkColumn("Link")})
+            chosen_urls = picked_df.loc[picked_df["read"], "url"].tolist()
+            st.caption(f"{len(chosen_urls)} document(s) ticked. Reading them is step B below; they are added to the links box.")
+        else:
+            chosen_urls = []
+
+        # --- links, PDFs, text
+        st.markdown("**B. Read documents**")
+        urls = st.text_area("Links, one per line", value="\n".join(chosen_urls), placeholder="https://...")
         pdfs = st.file_uploader("PDF files", type="pdf", accept_multiple_files=True)
         pasted = st.text_area("Or paste text", placeholder="Any text, e.g. a spec sheet copied from a page")
-        if st.button("Read sources", type="primary"):
+        if not case["facts"]:
+            st.warning("The fact sheet has no entries yet, so there is nothing to look for. Add facts on page 2 first.")
+        if st.button("Read sources", type="primary", disabled=client is None or not case["facts"]):
             sources, errors = [], []
             for url in [u.strip() for u in urls.splitlines() if u.strip()]:
                 try:
@@ -429,7 +305,7 @@ with tab_sources:
             for f in pdfs or []:
                 try:
                     sources.append(ex.source_from_pdf(f.getvalue(), f.name))
-                except (ex.ExtractError, Exception) as err:
+                except Exception as err:
                     errors.append(f"{f.name}: {err}")
             if pasted.strip():
                 try:
@@ -443,26 +319,20 @@ with tab_sources:
                 if not ledger.can_spend(est):
                     st.error(f"Not run: this would cost about ${est:.3f} and today's spend is ${ledger.today():.3f} of the ${cap:.2f} cap.")
                 else:
-                    try:
-                        client = ex.make_client(api_key)
-                    except ex.ExtractError as err:
-                        st.error(str(err))
-                        client = None
-                    if client is not None:
-                        for s in sources:
-                            with st.spinner(f"Reading {s.name} ({s.est_tokens:,} tokens, about ${ex.estimate_cost(s, model):.3f})..."):
-                                try:
-                                    out = ex.extract(s, case["facts"], client, model=model, cache_dir=CACHE_DIR / "extract")
-                                except ex.ExtractError as err:
-                                    st.error(str(err))
-                                    continue
-                            if not out.cached:
-                                ledger.add(out.cost_usd)
-                            st.session_state.setdefault("extractions", []).append(out)
-                        st.rerun()
+                    for s in sources:
+                        with st.spinner(f"Reading {s.name} ({s.est_tokens:,} tokens, about ${ex.estimate_cost(s, model):.3f})..."):
+                            try:
+                                out = ex.extract(s, case["facts"], client, model=model, cache_dir=CACHE_DIR / "extract")
+                            except ex.ExtractError as err:
+                                st.error(str(err))
+                                continue
+                        if not out.cached:
+                            ledger.add(out.cost_usd)
+                        st.session_state.setdefault("extractions", []).append(out)
+                    st.rerun()
 
         extractions = st.session_state.get("extractions", [])
-        if extractions and st.button("Clear read sources"):
+        if extractions and st.button("Clear read documents"):
             st.session_state.extractions = []
             st.rerun()
         for i, out in enumerate(extractions):
@@ -481,9 +351,11 @@ with tab_sources:
                                                            "value": st.column_config.TextColumn("Value for the sheet")})
                     if st.button("Add accepted rows to the fact sheet", key=f"apply_{i}"):
                         chosen = [p for p, ok in zip(out.proposals, picked["accept"].tolist()) if ok]
-                        if chosen and try_apply(ex.apply_proposals(case, chosen)):
+                        candidate = ex.apply_proposals(case, chosen)
+                        if chosen:
+                            st.session_state.case = candidate
                             bump()
-                            st.success(f"{len(chosen)} fact(s) updated on page 1 with status 'needs review'.")
+                            st.success(f"{len(chosen)} fact(s) updated on page 2 with status 'needs review'.")
                             st.rerun()
                 else:
                     st.write("No listed fact was found in this document.")
@@ -491,3 +363,432 @@ with tab_sources:
                     st.markdown("**Other quantitative facts in this document**")
                     st.dataframe(pd.DataFrame(out.other_findings), hide_index=True)
                 st.caption(f"Model {out.model}; tokens in {out.usage.get('input_tokens', 0):,}, out {out.usage.get('output_tokens', 0):,}.")
+
+# ----------------------------------------------------------------- 2 fact sheet
+with tab_facts:
+    facts = case["facts"]
+    n_review = sum(1 for f in facts if f.get("status") != "confirmed")
+    st.write(f"{len(facts)} facts, {len(facts) - n_review} confirmed, {n_review} to review or fill. "
+             "Edit a value, its basis or its status directly in the table. Add a row for a fact the template does not list.")
+
+    def facts_table():
+        df = pd.DataFrame(facts, columns=["key", "label", "value", "unit", "basis", "source", "status"])
+        df["value"] = ["" if f.get("value") is None else str(f["value"]) for f in facts]
+        return df
+
+    edited = st.data_editor(
+        editor_base("facts", facts_table), key=f"facts_editor_{st.session_state.ver}", hide_index=True, num_rows="dynamic",
+        column_config={
+            "key": st.column_config.TextColumn("Key", help="Name the engine uses; letters, digits and underscores"),
+            "label": "Fact", "value": "Value", "unit": "Unit", "source": "Source",
+            "basis": st.column_config.SelectboxColumn("Basis", options=["reported", "measured", "estimated"], required=True),
+            "status": st.column_config.SelectboxColumn("Status", options=["confirmed", "needs review"], required=True),
+        })
+    new_facts = []
+    for row in edited.to_dict("records"):
+        key = str(row.get("key") or "").strip()
+        if not key:
+            continue
+        new_facts.append({"key": key, "label": row.get("label") or key, "value": parse_value(row.get("value")),
+                          "unit": row.get("unit") or "", "basis": row.get("basis") or "reported",
+                          "source": row.get("source") or "", "status": row.get("status") or "needs review"})
+    if new_facts != facts:
+        candidate = copy.deepcopy(case)
+        candidate["facts"] = new_facts
+        if missing_facts(candidate) or try_apply(candidate):
+            st.session_state.case = candidate
+            st.rerun()
+
+    if result is not None:
+        st.markdown("**What follows from the facts**")
+        cols = st.columns(max(len(tmpl.SITE_DISPLAY), 1))
+        for i, (key, label, pattern) in enumerate(tmpl.SITE_DISPLAY):
+            if key in result.site:
+                cols[i].metric(label, pattern.format(result.site[key]))
+
+    if case["template"] == "material_inventory":
+        st.markdown("**Materials that burned**")
+        st.caption("Mass in tonnes may be a number or an expression over fact keys and parameter names, e.g. "
+                   "`n_containers * container_mass_kg / 1000`. Emission factors are kg pollutant per kg burned; "
+                   "`carbon_balance` for CO2 needs a carbon fraction.")
+
+        def materials_table():
+            rows = []
+            for m in case.get("materials", []):
+                rows.append({"name": m["name"], "group": m.get("group", "all"), "mass_t": str(m["mass_t"]),
+                             "burned_fraction": float(m.get("burned_fraction", 1.0)),
+                             **{f"EF_{p}": str(m["ef"].get(p, "")) for p in ("CO2", "CO", "PM", "VOC", "NOx")},
+                             "carbon_fraction": "" if m.get("carbon_fraction") is None else str(m["carbon_fraction"]),
+                             "basis": m.get("basis", "")})
+            return pd.DataFrame(rows, columns=["name", "group", "mass_t", "burned_fraction", "EF_CO2", "EF_CO", "EF_PM",
+                                               "EF_VOC", "EF_NOx", "carbon_fraction", "basis"])
+
+        em = st.data_editor(editor_base("mats", materials_table), key=f"mats_editor_{st.session_state.ver}", hide_index=True,
+                            num_rows="dynamic",
+                            column_config={"burned_fraction": st.column_config.NumberColumn("Burned fraction", min_value=0.0, max_value=1.0)})
+        lib = case.get("ef_library", {})
+        lib_names = [k for k in lib if k != "note"]
+        a1, a2 = st.columns([2, 1])
+        pick_lib = a1.selectbox("Add a material from the factor library", lib_names) if lib_names else None
+        if lib_names and a2.button("Add row"):
+            entry = lib[pick_lib]
+            new_m = {"name": pick_lib, "group": "all", "mass_t": 0.0, "burned_fraction": 1.0, "ef": dict(entry["ef"]),
+                     "basis": entry.get("basis", "")}
+            if "carbon_fraction" in entry:
+                new_m["carbon_fraction"] = entry["carbon_fraction"]
+            candidate = copy.deepcopy(case)
+            candidate.setdefault("materials", []).append(new_m)
+            st.session_state.case = candidate
+            bump()
+            st.rerun()
+        new_mats = []
+        for row in em.to_dict("records"):
+            if not str(row.get("name") or "").strip():
+                continue
+            m = {"name": str(row["name"]).strip(), "group": str(row.get("group") or "all"),
+                 "mass_t": parse_value(row.get("mass_t")) if parse_value(row.get("mass_t")) is not None else 0.0,
+                 "burned_fraction": float(row.get("burned_fraction") if row.get("burned_fraction") is not None else 1.0),
+                 "ef": {p: (parse_value(row.get(f"EF_{p}")) if parse_value(row.get(f"EF_{p}")) is not None else 0.0)
+                        for p in ("CO2", "CO", "PM", "VOC", "NOx")},
+                 "basis": str(row.get("basis") or "")}
+            cf = parse_value(row.get("carbon_fraction"))
+            if cf is not None:
+                m["carbon_fraction"] = cf
+            new_mats.append(m)
+        old_mats = [{k: v for k, v in m.items() if k in ("name", "group", "mass_t", "burned_fraction", "ef", "basis", "carbon_fraction")}
+                    for m in case.get("materials", [])]
+        for m in old_mats:
+            m.setdefault("group", "all"); m.setdefault("burned_fraction", 1.0); m.setdefault("basis", "")
+        if new_mats != old_mats:
+            candidate = copy.deepcopy(case)
+            for m_new, m_old in zip(new_mats, case.get("materials", [])):
+                if m_new["name"] == m_old["name"]:
+                    for k, v in m_old.items():
+                        m_new.setdefault(k, v)
+            candidate["materials"] = new_mats
+            if try_apply(candidate):
+                st.rerun()
+
+        st.markdown("**Fire phases**")
+        st.caption("Leave empty for one fire. For several fires, the split rules in the case file share each material group "
+                   "between phases (by trailer count, or in proportion to a reported quantity).")
+
+        def phases_table():
+            rows = []
+            for ph in case.get("phases", []):
+                rows.append({"id": ph["id"], "label": ph.get("label", ""), "n_trailers": ph.get("n_trailers"),
+                             "burn_hours": ph.get("burn_hours"),
+                             **{f"reported_{k}": v for k, v in ph.get("reported", {}).items()}, "note": ph.get("note", "")})
+            cols = ["id", "label", "n_trailers", "burn_hours"] + sorted({c for r in rows for c in r if c.startswith("reported_")}) + ["note"]
+            return pd.DataFrame(rows, columns=cols)
+
+        ph_df = st.data_editor(editor_base("phases", phases_table), key=f"phases_editor_{st.session_state.ver}", hide_index=True,
+                               num_rows="dynamic")
+        new_ph = []
+        for row in ph_df.to_dict("records"):
+            if not str(row.get("id") or "").strip():
+                continue
+            reported = {c[len("reported_"):]: float(row[c]) for c in row if c.startswith("reported_")
+                        and row[c] is not None and not pd.isna(row[c])}
+            entry = {"id": str(row["id"]).strip(), "label": str(row.get("label") or ""),
+                     "n_trailers": None if row.get("n_trailers") is None or pd.isna(row["n_trailers"]) else float(row["n_trailers"]),
+                     "burn_hours": None if row.get("burn_hours") is None or pd.isna(row["burn_hours"]) else float(row["burn_hours"]),
+                     "reported": reported, "note": str(row.get("note") or "")}
+            new_ph.append(entry)
+        old_ph = [{"id": p["id"], "label": p.get("label", ""), "n_trailers": None if p.get("n_trailers") is None else float(p["n_trailers"]),
+                   "burn_hours": None if p.get("burn_hours") is None else float(p["burn_hours"]),
+                   "reported": {k: float(v) for k, v in p.get("reported", {}).items()}, "note": p.get("note", "")}
+                  for p in case.get("phases", [])]
+        if new_ph != old_ph:
+            candidate = copy.deepcopy(case)
+            candidate["phases"] = new_ph
+            if candidate.get("event", {}).get("phase") not in {p["id"] for p in new_ph}:
+                candidate["event"].pop("phase", None)
+            if try_apply(candidate):
+                st.rerun()
+
+    with st.expander("Assumption ranges (low, most likely, high) for all inputs"):
+        st.write("Each uncertain input is a triangular distribution. The sliders on page 3 move the most likely value.")
+
+        def par_table():
+            return pd.DataFrame([{"parameter": k, "label": p.get("label", ""), "low": p["low"], "mode": p["mode"], "high": p["high"],
+                                  "unit": p.get("unit", ""), "note": p.get("note", "")} for k, p in case["parameters"].items()])
+
+        ep = st.data_editor(
+            editor_base("pars", par_table), key=f"pars_editor_{st.session_state.ver}", hide_index=True,
+            num_rows="dynamic" if case["template"] == "material_inventory" else "fixed",
+            disabled=["unit"] if case["template"] != "material_inventory" else [],
+            column_config={"parameter": "Input", "label": "Shown as", "low": st.column_config.NumberColumn("Low", format="%.4g"),
+                           "mode": st.column_config.NumberColumn("Most likely", format="%.4g"),
+                           "high": st.column_config.NumberColumn("High", format="%.4g"), "unit": "Unit", "note": "Basis"})
+        candidate = copy.deepcopy(case)
+        new_pars = {}
+        for row in ep.to_dict("records"):
+            name = str(row.get("parameter") or "").strip()
+            if not name:
+                continue
+            old = case["parameters"].get(name, {})
+            vals = {c: (float(row[c]) if row.get(c) is not None and not pd.isna(row[c]) else old.get(c, 0.0)) for c in ("low", "mode", "high")}
+            new_pars[name] = {**old, **vals, "unit": row.get("unit") or old.get("unit", ""), "note": row.get("note") or old.get("note", "")}
+            if row.get("label"):
+                new_pars[name]["label"] = row["label"]
+        if new_pars != case["parameters"]:
+            candidate["parameters"] = new_pars
+            if try_apply(candidate):
+                st.rerun()
+
+    with st.expander("Event settings for the dispersion screening"):
+        ev = case["event"]
+        e1, e2, e3, e4 = st.columns(4)
+        phases = case.get("phases", [])
+        if phases:
+            ids = [p["id"] for p in phases]
+            cur = ev.get("phase") if ev.get("phase") in ids else ids[0]
+            phase_pick = e1.selectbox("Fire phase to screen", ids, index=ids.index(cur),
+                                      format_func=lambda i: next(p.get("label", i) for p in phases if p["id"] == i))
+            hours = next((p.get("burn_hours") for p in phases if p["id"] == phase_pick), None)
+            e2.write(f"Burning time: {hours} h (from the phase table)")
+            fraction = None
+        else:
+            phase_pick = None
+            hours = e1.number_input("Main phase, hours", 0.1, 500.0, float(ev.get("main_phase_hours", 12.0)))
+            fraction = e2.number_input("Share of emissions in the main phase", 0.0, 1.0, float(ev.get("main_phase_fraction", 1.0)))
+        height = e3.number_input("Source height (m)", 0.0, 500.0, float(ev.get("source_height_m", 0.0)))
+        temp = e4.number_input("Ambient temperature (K)", 230.0, 330.0, float(ev.get("ambient_temp_k", 288.0)))
+        new_ev = dict(ev)
+        if phase_pick:
+            new_ev["phase"] = phase_pick
+        else:
+            new_ev["main_phase_hours"], new_ev["main_phase_fraction"] = float(hours), float(fraction)
+        new_ev["source_height_m"], new_ev["ambient_temp_k"] = float(height), float(temp)
+        if new_ev != ev:
+            candidate = copy.deepcopy(case)
+            candidate["event"] = new_ev
+            if missing or try_apply(candidate):
+                st.session_state.case = candidate
+                st.rerun()
+
+# ----------------------------------------------------------------- 3 assumptions and results
+def on_slider(name):
+    st.session_state.case["parameters"][name]["mode"] = float(st.session_state[f"s_{name}"])
+    bump()
+
+
+with tab_results:
+    if need_result():
+        groups = tmpl.SLIDER_GROUPS or {"All inputs": {k: p.get("label") or k for k, p in case["parameters"].items()}}
+        left, right = st.columns([1, 2], gap="large")
+        with left:
+            st.markdown("**Assumptions**")
+            st.caption("Move a slider and every result updates. The slider sets the most likely value; "
+                       "its ends are the low and high of the range.")
+            for group, items in groups.items():
+                st.markdown(f"*{group}*")
+                for name, label in items.items():
+                    if name not in case["parameters"]:
+                        continue
+                    p = case["parameters"][name]
+                    span = p["high"] - p["low"]
+                    if span <= 0:
+                        st.write(f"{label}: fixed at {p['mode']:g}")
+                        continue
+                    step = 10 ** math.floor(math.log10(span / 100))
+                    decimals = max(0, -int(math.floor(math.log10(step))))
+                    st.session_state[f"s_{name}"] = float(p["mode"])
+                    st.slider(label, min_value=float(p["low"]), max_value=float(p["high"]), step=step,
+                              format=f"%.{decimals}f", key=f"s_{name}", help=p.get("note"), on_change=on_slider, args=(name,))
+        with right:
+            st.markdown("**Emissions to air**")
+            keys = [k for k in result.headline if k in result.central]
+            cols = st.columns(3)
+            for i, key in enumerate(keys):
+                central, p5, p95 = result.range_of(key)
+                base = saved.central.get(key, central)
+                delta = None if abs(central - base) < 1e-9 * max(1.0, abs(base)) else f"{central - base:+,.1f} t vs opened case"
+                with cols[i % 3]:
+                    st.metric(LABELS.get(key, key).replace(" (t)", ""), f"{fmt(central)} t", delta=delta, delta_color="off", border=True)
+                    st.caption(f"5 to 95 %: {fmt(p5)} to {fmt(p95)} t")
+            st.caption("Large number: every input at its most likely value. Range: 5 % to 95 % of the Monte Carlo draws.")
+
+            if not result.phases.empty:
+                st.markdown("**By fire phase**")
+                ph = result.phases.copy()
+                show = ["label", "burn_hours", "combusted_t"] + [c for c in ("CO2_t", "CO_t", "PM_t", "VOC_t", "NOx_t") if c in ph.columns]
+                names = {"label": "Phase", "burn_hours": "Hours", "combusted_t": "Burned (t)", "CO2_t": "CO2 (t)", "CO_t": "CO (t)",
+                         "PM_t": "PM (t)", "VOC_t": "VOC (t)", "NOx_t": "NOx (t)"}
+                st.dataframe(ph[show].rename(columns=names), hide_index=True,
+                             column_config={names[c]: st.column_config.NumberColumn(format="%.2f") for c in show[1:]})
+
+            st.markdown("**Three-way check: estimate against measured and reported values**")
+            cmp = result.comparisons
+            if cmp.empty:
+                st.info("This case has no measured or reported value to compare with.")
+            else:
+                rows = []
+                for _, r in cmp.iterrows():
+                    rows.append({"output": r["label"], "basis": "estimate", "low": r["estimate_p5"], "high": r["estimate_p95"]})
+                    if pd.notna(r["measured_low"]):
+                        rows.append({"output": r["label"], "basis": "measured", "low": r["measured_low"], "high": r["measured_high"]})
+                    if pd.notna(r["reported_low"]):
+                        lo, hi = r["reported_low"], r["reported_high"]
+                        rows.append({"output": r["label"], "basis": "reported", "low": lo * 0.98 if lo == hi else lo, "high": hi})
+                tw = pd.DataFrame(rows)
+                chart = alt.Chart(tw).mark_bar(cornerRadius=3).encode(
+                    x=alt.X("low:Q", title="Tonnes", scale=alt.Scale(zero=True)), x2="high:Q",
+                    y=alt.Y("basis:N", title=None, sort=["estimate", "measured", "reported"]),
+                    color=alt.Color("basis:N", legend=None, scale=alt.Scale(domain=["estimate", "measured", "reported"], range=[GREEN, AMBER, GREY])),
+                    row=alt.Row("output:N", title=None, header=alt.Header(labelAngle=0, labelAlign="left")),
+                    tooltip=["output", "basis", alt.Tooltip("low:Q", format=".3g"), alt.Tooltip("high:Q", format=".3g")],
+                ).properties(height=alt.Step(22)).resolve_scale(x="independent")
+                st.altair_chart(chart)
+                for _, r in cmp.iterrows():
+                    parts = []
+                    if pd.notna(r["measured_low"]):
+                        parts.append("overlaps the measured range" if r["agrees_with_measured"] else "does not overlap the measured range")
+                    if pd.notna(r["reported_low"]):
+                        parts.append(f"{r['estimate_over_reported']:.2f} times the reported value"
+                                     + ("" if r["agrees_with_reported"] else " (outside the 5 to 95 % range)"))
+                    st.caption(f"{r['label']}: " + "; ".join(parts) + ".")
+
+            st.markdown("**What drives the result**")
+            outputs = list(result.sensitivity.columns)
+            pick = st.selectbox("Output", outputs, index=outputs.index(keys[0]) if keys and keys[0] in outputs else 0,
+                                format_func=lambda k: LABELS.get(k, k))
+            rho = result.sensitivity[pick].sort_values(key=abs, ascending=False).head(8).reset_index()
+            rho.columns = ["input", "rank_correlation"]
+            rho["input"] = rho["input"].map(lambda k: case["parameters"][k].get("label") or case["parameters"][k].get("note", k).split(";")[0][:70])
+            bars = alt.Chart(rho).mark_bar(color=GREEN).encode(
+                x=alt.X("rank_correlation:Q", title="Rank correlation with the output", scale=alt.Scale(domain=[-1, 1])),
+                y=alt.Y("input:N", sort=None, title=None, axis=alt.Axis(labelLimit=320)),
+                tooltip=["input", alt.Tooltip("rank_correlation:Q", format="+.2f")]).properties(height=alt.Step(26))
+            st.altair_chart(bars)
+
+        st.markdown("**All outputs**")
+        table = result.montecarlo.drop(columns=["output"]).rename(
+            columns={"label": "Output", "central": "Central", "p5": "5 %", "p50": "50 %", "p95": "95 %", "top_inputs": "Most influential inputs"})
+        st.dataframe(table, hide_index=True, column_config={c: st.column_config.NumberColumn(format="%.3g") for c in ("Central", "5 %", "50 %", "95 %")})
+        if case["template"] == "material_inventory":
+            st.markdown("**By material**")
+            st.dataframe(result.inventory.reset_index(names="material"), hide_index=True,
+                         column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.inventory.columns})
+        worst = max(abs(v) for v in result.checks.values())
+        if worst < 1e-6:
+            st.caption(f"Self-check passed: the element balances close (largest residual {worst:.1e} t).")
+        else:
+            st.error(f"Self-check failed: a balance does not close (residual {worst:.3g} t).")
+
+# ----------------------------------------------------------------- 4 plume and deposition
+with tab_plume:
+    if need_result():
+        r = result.rates
+        rate_names = [k[:-4] for k in r if k.endswith("_g_s")]
+        cols = st.columns(min(5, len(rate_names) + 1))
+        cols[0].metric("Main-phase heat release", f"{r['main_phase_heat_release_MW']:,.0f} MW")
+        for i, name in enumerate(rate_names[:4], start=1):
+            cols[i].metric(f"{name} rate", f"{r[name + '_g_s']:,.0f} g/s")
+        st.caption("Screening level: a buoyant point source with Briggs plume rise and a Gaussian plume. "
+                   "It gives orders of magnitude by distance, not concentrations at an address.")
+
+        st.markdown("**Weather scenarios**")
+
+        def scenario_table():
+            df = pd.DataFrame(case.get("weather_scenarios", []))
+            for c in ("heat_release_mw", "plume_rise", "source_height_m"):
+                if c not in df.columns:
+                    df[c] = None
+            df["plume_rise"] = df["plume_rise"].map(lambda v: True if v is None or pd.isna(v) else bool(v))
+            return df[["id", "label", "heat_release_mw", "stability", "wind_m_s", "plume_rise", "source_height_m"]]
+
+        es = st.data_editor(
+            editor_base("scen", scenario_table), key=f"scen_editor_{st.session_state.ver}", hide_index=True, num_rows="dynamic",
+            column_config={
+                "id": "ID", "label": "Scenario",
+                "heat_release_mw": st.column_config.NumberColumn("Heat release (MW)", help="Leave empty to use the main-phase rate", min_value=0.0),
+                "stability": st.column_config.SelectboxColumn("Stability class", options=list("ABCDEF"), required=True),
+                "wind_m_s": st.column_config.NumberColumn("Wind (m/s)", min_value=0.5, max_value=20.0, required=True),
+                "plume_rise": st.column_config.CheckboxColumn("Plume rise"),
+                "source_height_m": st.column_config.NumberColumn("Source height (m)", help="Leave empty to use the event's value", min_value=0.0),
+            })
+        new_sc = []
+        for row in es.to_dict("records"):
+            if not str(row.get("id") or "").strip():
+                continue
+            hr, sh = row.get("heat_release_mw"), row.get("source_height_m")
+            entry = {"id": str(row["id"]), "label": str(row.get("label") or row["id"]),
+                     "heat_release_mw": None if hr is None or pd.isna(hr) or hr == 0 else float(hr),
+                     "stability": row["stability"], "wind_m_s": float(row["wind_m_s"]), "plume_rise": bool(row["plume_rise"])}
+            if sh is not None and not pd.isna(sh):
+                entry["source_height_m"] = float(sh)
+            new_sc.append(entry)
+        old_sc = []
+        for s_ in case.get("weather_scenarios", []):
+            entry = {"id": str(s_["id"]), "label": str(s_.get("label", s_["id"])),
+                     "heat_release_mw": None if not s_.get("heat_release_mw") else float(s_["heat_release_mw"]),
+                     "stability": s_["stability"], "wind_m_s": float(s_["wind_m_s"]), "plume_rise": bool(s_.get("plume_rise", True))}
+            if s_.get("source_height_m") is not None:
+                entry["source_height_m"] = float(s_["source_height_m"])
+            old_sc.append(entry)
+        if new_sc != old_sc:
+            candidate = copy.deepcopy(case)
+            candidate["weather_scenarios"] = new_sc
+            if try_apply(candidate):
+                st.rerun()
+
+        if case.get("weather_scenarios"):
+            c1, c2 = st.columns(2)
+            ids = [s_["id"] for s_ in case["weather_scenarios"]]
+            sid = c1.selectbox("Scenario to plot", ids, index=min(2, len(ids) - 1),
+                               format_func=lambda i: next(s_["label"] for s_ in case["weather_scenarios"] if s_["id"] == i))
+            pol = c2.selectbox("Pollutant", rate_names)
+            plume_case = {**case, "event": {**case["event"]}}
+            if case["event"].get("phase") and not result.phases.empty:
+                row = result.phases.set_index("phase").loc[case["event"]["phase"]]
+                plume_case["event"]["main_phase_hours"] = float(row["burn_hours"])
+                shares = {c: float(row[c]) / result.central[c] for c in result.phases.columns if c in result.central and result.central[c]}
+                shares["heat_total_GJ"] = shares.get("CO2_t", 1.0)
+                plume_case["event"]["_shares"] = shares
+            profile, height = centreline_profile(plume_case, result.central, result.pollutants, sid, pol)
+            peak = profile.loc[profile["ug_m3"].idxmax()]
+            st.write(f"Effective plume height {height:,.0f} m. Highest ground-level centreline value within 40 km: "
+                     f"{fmt(float(peak['ug_m3']))} ug/m3 at {peak['distance_km']:.1f} km.")
+            shown = profile[profile["ug_m3"] > max(float(peak["ug_m3"]) * 1e-6, 1e-12)]
+            if len(shown) > 1:
+                line = alt.Chart(shown).mark_line(color=GREEN).encode(
+                    x=alt.X("distance_km:Q", title="Distance downwind (km)"),
+                    y=alt.Y("ug_m3:Q", title=f"{pol} at ground level (ug/m3)", scale=alt.Scale(type="log")),
+                    tooltip=[alt.Tooltip("distance_km:Q", format=".1f"), alt.Tooltip("ug_m3:Q", format=".3g")]).properties(height=280)
+                st.altair_chart(line)
+            else:
+                st.info("The plume stays aloft: ground-level values are effectively zero out to 40 km.")
+
+            st.markdown(f"**Ground-level centreline {pol} by scenario (ug/m3)**")
+            grid = result.plume[result.plume["pollutant"] == pol].drop(columns=["pollutant"])
+            dist_cols = [c for c in grid.columns if c.endswith(" km")]
+            st.dataframe(grid.rename(columns={"scenario": "Scenario", "H_m": "Plume height (m)"}), hide_index=True,
+                         column_config={c: st.column_config.NumberColumn(format="%.3g") for c in dist_cols})
+
+        if not result.fallout.empty:
+            with st.expander("Coarse-particle fallout: settling velocity and landing distance"):
+                st.dataframe(result.fallout, hide_index=True,
+                             column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.fallout.columns if c not in ("d_um", "density")})
+        if not result.deposition.empty:
+            with st.expander("Soil loading if the emitted material spread evenly over an area"):
+                st.dataframe(result.deposition, hide_index=True,
+                             column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.deposition.columns if c not in ("area", "case")})
+
+# ----------------------------------------------------------------- 5 export
+with tab_export:
+    cid = case.get("id", "case")
+    st.write("Download the current event as a case file (to open again on page 0), and every result table.")
+    c1, c2, c3 = st.columns(3)
+    c1.download_button("Case file (JSON)", json.dumps(case, indent=2, ensure_ascii=False), file_name=f"{cid}_case.json", mime="application/json")
+    if result is not None:
+        c2.download_button("Result tables (Excel)", result.to_excel(), file_name=f"{cid}_results.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        c3.download_button("Result tables (CSV, zipped)", result.to_csv_zip(), file_name=f"{cid}_tables.zip", mime="application/zip")
+        st.markdown("**Normalised results**")
+        st.dataframe(result.normalised, hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.normalised.columns if c not in ("indicator", "unit_of_ratios")})
+        st.caption("Ratios are in the unit shown per tonne combusted (and per tonne of rack mass and per MWh for battery storage).")
+    else:
+        st.info("Result tables appear once the event can be calculated.")

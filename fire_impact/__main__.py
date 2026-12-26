@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from .engine import HEADLINE, LABELS, run_case
+from .engine import LABELS, run_case
 
 
 def main():
@@ -14,7 +14,7 @@ def main():
 
     result = run_case(args.case, n=args.draws)
     print(result.case.get("name", args.case))
-    for key in HEADLINE:
+    for key in result.headline:
         central, p5, p95 = result.range_of(key)
         print(f"  {LABELS.get(key, key):34s} {central:10,.1f}   ({p5:,.1f} to {p95:,.1f})")
     print("  balance residuals:", {k: f"{v:.1e}" for k, v in result.checks.items()})

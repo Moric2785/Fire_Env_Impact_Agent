@@ -50,6 +50,24 @@ def deposition_bounds(settings, emitted, ni_share):
     return pd.DataFrame(rows)
 
 
+def uniform_deposition(settings, tracer):
+    """Mean loading and soil increase if an emitted mass spreads evenly over an area.
+
+    tracer  {"label", "unit", "to_kg", "cases": {name: amount in unit}}
+    """
+    soil = settings["soil_density_kg_m3"] * settings["mixing_depth_m"]     # kg soil per m2
+    rows = []
+    for area in settings["areas"]:
+        km2 = np.pi * area["radius_km"] ** 2 * area["angle_deg"] / 360.0
+        for name, amount in tracer["cases"].items():
+            kg = amount * tracer["to_kg"]
+            load = kg * 1000 / (km2 * 1e6)                                    # g/m2
+            rows.append({"area": area["label"], "km2": km2, "case": name, f"emitted_{tracer['unit']}": amount,
+                         "loading_g_m2": load, "loading_pg_m2": load * 1e12,
+                         "d_conc_mg_kg": load / soil * 1000, "d_conc_ng_kg": load / soil * 1e9})
+    return pd.DataFrame(rows)
+
+
 def three_way_check(estimate, measured=None, reported=None):
     """Compare an estimated range with a measured and a reported range.
 

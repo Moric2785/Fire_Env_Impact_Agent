@@ -1,0 +1,166 @@
+{
+ "template": "material_inventory",
+ "fixed": {
+  "voc_carbon_fraction": 0.84,
+  "heat_per_t_CO2_GJ": 13.3,
+  "dioxin": {
+   "low_ug_per_vehicle": 100,
+   "vehicles_fact": "n_trailers",
+   "mid_ug_per_t": 83,
+   "high_ug_per_t": 500,
+   "note": "UNEP Toolkit 2013 class 6b: 100 ug TEQ per vehicle fire; German estimates 83 (residential) and 500 (industrial) ug TEQ per tonne"
+  }
+ },
+ "event": {
+  "main_phase_hours": 2.0,
+  "main_phase_fraction": 1.0,
+  "source_height_m": 0.0,
+  "ambient_temp_k": 288.0
+ },
+ "weather_scenarios": [
+  {
+   "id": "B2",
+   "label": "B unstable, 2 m/s",
+   "heat_release_mw": null,
+   "stability": "B",
+   "wind_m_s": 2.0,
+   "plume_rise": true
+  },
+  {
+   "id": "B5",
+   "label": "B unstable, 5 m/s",
+   "heat_release_mw": null,
+   "stability": "B",
+   "wind_m_s": 5.0,
+   "plume_rise": true
+  },
+  {
+   "id": "C3",
+   "label": "C slightly unstable, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "C",
+   "wind_m_s": 3.0,
+   "plume_rise": true
+  },
+  {
+   "id": "D3",
+   "label": "D neutral, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 3.0,
+   "plume_rise": true
+  },
+  {
+   "id": "D5",
+   "label": "D neutral, 5 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 5.0,
+   "plume_rise": true
+  },
+  {
+   "id": "G3",
+   "label": "No plume rise, source 10 m, D, 3 m/s",
+   "heat_release_mw": null,
+   "stability": "D",
+   "wind_m_s": 3.0,
+   "plume_rise": false,
+   "source_height_m": 10.0
+  }
+ ],
+ "receptor_distances_km": [
+  1,
+  2,
+  3,
+  5,
+  10,
+  20
+ ],
+ "deposition": {
+  "soil_density_kg_m3": 1300,
+  "mixing_depth_m": 0.0762,
+  "areas": [
+   {
+    "label": "full circle, 5 km",
+    "angle_deg": 360,
+    "radius_km": 5
+   },
+   {
+    "label": "full circle, 10 km",
+    "angle_deg": 360,
+    "radius_km": 10
+   }
+  ]
+ },
+ "monte_carlo": {
+  "n": 50000,
+  "seed": 20250116
+ },
+ "ef_library": {
+  "note": "kg pollutant per kg material burned. Starting values for a new event; cite the source used in the case.",
+  "Organic liquid, carbon balance": {
+   "ef": {
+    "CO2": "carbon_balance",
+    "CO": 0.01,
+    "PM": 0.035,
+    "VOC": 0.03,
+    "NOx": 0.002
+   },
+   "carbon_fraction": 0.7,
+   "basis": "SFPE Handbook ranges for well-ventilated aliphatic and oxygenated liquids"
+  },
+  "Polyethylene": {
+   "ef": {
+    "CO2": 2.76,
+    "CO": 0.024,
+    "PM": 0.06,
+    "VOC": 0.015,
+    "NOx": 0.003
+   },
+   "basis": "SFPE Handbook; VOC, NOx AP-42 table 2.5-1"
+  },
+  "Wood": {
+   "ef": {
+    "CO2": 1.27,
+    "CO": 0.004,
+    "PM": 0.015,
+    "VOC": 0.015,
+    "NOx": 0.003
+   },
+   "basis": "SFPE Handbook (red oak); VOC, NOx AP-42 table 2.5-1"
+  },
+  "Rigid polyurethane foam": {
+   "ef": {
+    "CO2": 1.52,
+    "CO": 0.031,
+    "PM": 0.13,
+    "VOC": 0.015,
+    "NOx": 0.002
+   },
+   "basis": "SFPE Handbook"
+  },
+  "Vehicle components, tyres": {
+   "ef": {
+    "CO2": 2.59,
+    "CO": 0.062,
+    "PM": 0.05,
+    "VOC": 0.021,
+    "NOx": 0.002
+   },
+   "basis": "AP-42 table 2.5-1 automobile components; CO2 by carbon balance"
+  },
+  "Diesel or kerosene": {
+   "ef": {
+    "CO2": 2.83,
+    "CO": 0.012,
+    "PM": 0.042,
+    "VOC": 0.015,
+    "NOx": 0.002
+   },
+   "basis": "SFPE Handbook (kerosene)"
+  }
+ },
+ "notes": {
+  "event": "The event section holds template defaults for the main burning phase, source height and ambient temperature; set them for the event."
+ }
+}
