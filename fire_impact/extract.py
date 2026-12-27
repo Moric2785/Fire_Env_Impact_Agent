@@ -106,7 +106,13 @@ def source_from_url(url, timeout=30.0):
                "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.8"}
     try:
         r = httpx.get(url, headers=headers, follow_redirects=True, timeout=timeout)
+        if r.status_code in (429, 503):          # busy: wait once and ask again, nothing else changed
+            import time
+            time.sleep(3.0)
+            r = httpx.get(url, headers=headers, follow_redirects=True, timeout=timeout)
         r.raise_for_status()
+    except httpx.HTTPStatusError as err:
+        raise ExtractError(f"{url}: could not fetch (HTTP {err.response.status_code})") from err
     except httpx.HTTPError as err:
         raise ExtractError(f"{url}: could not fetch ({err.__class__.__name__}: {err})") from err
     ctype = r.headers.get("content-type", "").lower()
@@ -133,10 +139,13 @@ def source_from_url_via_model(url, client, model=DEFAULT_MODEL):
     """
     try:
         response = client.messages.create(
-            model=model, max_tokens=20, tools=[FETCH_TOOL],
-            messages=[{"role": "user", "content": f"Fetch this document: {url}\nThen reply with the single word done."}])
+            model=model, max_tokens=1500, tools=[FETCH_TOOL],
+            system="You are a fetching assistant. Use the web_fetch tool on the URL the user gives, exactly once, "
+                   "then reply with the single word: done. Do not summarise the document.",
+            messages=[{"role": "user", "content": f"Fetch this document: {url}"}])
     except Exception as err:
         raise ExtractError(f"{url}: fetch through the model failed ({err.__class__.__name__}: {err})") from err
+    kinds = [getattr(b, "type", "") for b in response.content]
     for block in response.content:
         if getattr(block, "type", "") != "web_fetch_tool_result":
             continue
@@ -152,7 +161,9 @@ def source_from_url_via_model(url, client, model=DEFAULT_MODEL):
         text = getattr(src, "data", "") or ""
         title = getattr(doc, "title", "") or ""
         return _finish(url, "url", (title + "\n\n" + text) if title else text)
-    raise ExtractError(f"{url}: the model returned no fetched document")
+    text = " ".join(getattr(b, "text", "") for b in response.content if getattr(b, "type", "") == "text")[:200]
+    raise ExtractError(f"{url}: the model did not fetch it (stop_reason {getattr(response, 'stop_reason', '?')}, "
+                       f"blocks {kinds}; it said: {text!r})")
 
 
 def fetch_cost_estimate(model):

@@ -143,20 +143,64 @@ if not missing:
     except (TypeError, ValueError):
         default_n = 50000
 
+PAGES = ["0 Start", "1 Sources", "2 Fact sheet", "3 Assumptions and results", "4 Plume and deposition", "5 Export"]
+if "page" not in st.session_state:
+    st.session_state.page = PAGES[0]
+page = st.session_state.page
+
+
+def go_to(target):
+    st.session_state.page = target
+
+
+def nav_buttons():
+    """Previous and Next at the bottom of every page."""
+    st.divider()
+    i = PAGES.index(page)
+    c1, c2, c3 = st.columns([1, 4, 1])
+    if i > 0:
+        c1.button("Previous: " + PAGES[i - 1], on_click=go_to, args=(PAGES[i - 1],), key=f"prev_{i}")
+    if i < len(PAGES) - 1:
+        c3.button("Next: " + PAGES[i + 1], on_click=go_to, args=(PAGES[i + 1],), type="primary", key=f"next_{i}")
+
+
+def flash():
+    """Show a success message left by the previous run (a rerun would otherwise wipe it)."""
+    msg = st.session_state.pop("flash", None)
+    if msg:
+        st.success(msg)
+
+
+api_key = secret("ANTHROPIC_API_KEY")
+password = secret("APP_PASSWORD")
+cap = float(secret("DAILY_CAP_USD", 2.0))
+configured = bool(api_key) and bool(password)
+authed = configured and bool(st.session_state.get("authed"))
+ledger = ex.SpendLedger(CACHE_DIR / "spend.json", cap)
+
 with st.sidebar:
+    st.radio("Pages", PAGES, key="page", label_visibility="collapsed")
+    st.divider()
     st.header(case.get("name", st.session_state.case_name))
     st.caption(f"Template: {tmpl.NAME}")
     n_conf = sum(1 for f in case["facts"] if f.get("status") == "confirmed")
-    st.write(f"Facts: {len(case['facts'])} listed, {n_conf} confirmed, {len(missing)} missing.")
+    n_empty = sum(1 for f in case["facts"] if f.get("value") in (None, ""))
+    st.write(f"Facts: {len(case['facts'])} listed, {n_conf} confirmed, {n_empty} empty.")
     if missing:
-        st.warning("Fill the missing facts on page 2 (or let page 1 find them) to calculate: " + ", ".join(missing))
+        st.warning("Needed for the calculation but empty: " + ", ".join(missing) + ". Fill them on page 2 or let page 1 find them.")
+    elif case["template"] == "material_inventory" and not case.get("materials"):
+        st.warning("No material listed yet. On page 2, add at least one material with its mass.")
     st.divider()
     if not missing:
         options = sorted({5000, 20000, 50000, default_n})
         n_draws = st.select_slider("Monte Carlo draws", options=options, value=default_n,
                                    help="Fewer draws recalculate faster; the ranges get slightly noisier.")
-    st.caption("Pages 2 to 5 make no model calls; every number is computed by the engine. "
-               "Page 1 calls Claude to search and read documents.")
+    if authed:
+        st.metric("Spent today on Claude", f"${ledger.today():.3f}", help=f"Daily cap ${cap:.2f}")
+    elif configured:
+        st.caption("Searching and reading documents: enter the password on page 0.")
+    else:
+        st.caption("Searching and reading documents are off (no API key and password in secrets).")
 
 if not missing:
     try:
@@ -167,8 +211,13 @@ if not missing:
         engine_error = str(err)
 
 st.title("Fire Impact Workbench")
-tab_start, tab_sources, tab_facts, tab_results, tab_plume, tab_export = st.tabs(
-    ["0 Start", "1 Sources", "2 Fact sheet", "3 Assumptions and results", "4 Plume and deposition", "5 Export"])
+st.caption(page)
+flash()
+
+
+def on_slider(name):
+    st.session_state.case["parameters"][name]["mode"] = float(st.session_state[f"s_{name}"])
+    bump()
 
 
 def need_result():
@@ -186,9 +235,24 @@ def need_result():
 
 
 # ----------------------------------------------------------------- 0 start
-with tab_start:
+if page == PAGES[0]:
     st.write("Pick a saved event, or describe a new one. A new event starts from a template: its assumption ranges and "
              "scenario settings are filled in, its facts are empty until documents are read (page 1) or you type them (page 2).")
+    with st.container(border=True):
+        st.markdown("**Access to Claude (searching and reading documents)**")
+        if not configured:
+            st.info("Off: ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit secrets. Pages 2 to 5 work without them.")
+        elif authed:
+            a1, a2 = st.columns(2)
+            a1.metric("Spent today", f"${ledger.today():.3f}")
+            a2.metric("Daily cap", f"${cap:.2f}")
+        else:
+            pw = st.text_input("Password", type="password", key="pw")
+            if pw and hmac.compare_digest(pw, str(password)):
+                st.session_state.authed = True
+                st.rerun()
+            elif pw:
+                st.error("Wrong password.")
     left, right = st.columns(2, gap="large")
     with left:
         st.markdown("**Saved events**")
@@ -225,31 +289,22 @@ with tab_start:
                     set_case(templates.new_case(tid, name.strip(), event_id), f"{event_id}.json")
                     st.rerun()
         st.caption("Next: page 1 to search the web and read documents, or page 2 to type the facts.")
+    nav_buttons()
 
 # ----------------------------------------------------------------- 1 sources
-with tab_sources:
+elif page == PAGES[1]:
     st.write("Three ways in: let Claude **search the web** for documents about this event; **paste links**; **upload PDFs** "
              "or text. Claude then reads each document once and proposes values for the fact sheet, each with a verbatim "
              "quote and location. Code checks that the quote occurs in the document and that the value is in the quote. "
              "You accept or reject every row; accepted rows go to page 2 as 'needs review'.")
-    api_key = secret("ANTHROPIC_API_KEY")
-    password = secret("APP_PASSWORD")
-    cap = float(secret("DAILY_CAP_USD", 2.0))
-    enabled = bool(api_key) and bool(password)
-    if not enabled:
-        st.info("Searching and reading are off because ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit "
-                "secrets. The other pages work without them.")
-    elif not st.session_state.get("authed"):
-        pw = st.text_input("Password for searching and reading", type="password", key="pw")
-        if pw and hmac.compare_digest(pw, str(password)):
-            st.session_state.authed = True
-            st.rerun()
-        elif pw:
-            st.error("Wrong password.")
-        enabled = False
+    enabled = authed
+    if not configured:
+        st.info("Searching and reading are off because ANTHROPIC_API_KEY and APP_PASSWORD are not both set in Streamlit secrets.")
+    elif not authed:
+        st.warning("Enter the password on page 0 first.")
+        st.button("Go to page 0", on_click=go_to, args=(PAGES[0],))
 
     if enabled:
-        ledger = ex.SpendLedger(CACHE_DIR / "spend.json", cap)
         c1, c2 = st.columns([1, 2])
         model = c1.selectbox("Model", ex.MODELS, help="Haiku costs about a twentieth of Sonnet. Use Sonnet for dense or messy documents.")
         c2.metric("Spent today", f"${ledger.today():.3f}", help=f"Daily cap ${cap:.2f}, set by DAILY_CAP_USD in secrets.")
@@ -286,10 +341,11 @@ with tab_sources:
             st.caption(f"{outcome.n_searches} searches, ${outcome.cost_usd:.3f}. Queries: " + "; ".join(q for q in outcome.queries_run if q))
             if outcome.summary:
                 st.write(outcome.summary)
-            cand = pd.DataFrame([{"read": c.picked_by_model and c.priority <= 2, "priority": c.priority, "type": c.type,
-                                  "title": c.title, "publisher": c.publisher, "date": c.date or c.page_age, "why": c.why, "url": c.url}
-                                 for c in outcome.candidates])
-            picked_df = st.data_editor(cand, key=f"cand_{st.session_state.ver}", hide_index=True, num_rows="fixed",
+            all_cand = st.checkbox("Select all documents", key="cand_all")
+            cand = pd.DataFrame([{"read": True if all_cand else (c.picked_by_model and c.priority <= 2), "priority": c.priority,
+                                  "type": c.type, "title": c.title, "publisher": c.publisher, "date": c.date or c.page_age,
+                                  "why": c.why, "url": c.url} for c in outcome.candidates])
+            picked_df = st.data_editor(cand, key=f"cand_{st.session_state.ver}_{int(all_cand)}", hide_index=True, num_rows="fixed",
                                        disabled=[c for c in cand.columns if c != "read"],
                                        column_config={"read": st.column_config.CheckboxColumn("Read"),
                                                       "url": st.column_config.LinkColumn("Link")})
@@ -361,10 +417,11 @@ with tab_sources:
                              + (", document cut short" if out.truncated else ""), expanded=True):
                 st.write(out.summary)
                 if out.proposals:
-                    rows = pd.DataFrame([{"accept": p.ok, "fact": p.label, "value": p.value, "unit": p.template_unit,
+                    all_rows = st.checkbox("Accept all rows", key=f"all_{i}")
+                    rows = pd.DataFrame([{"accept": True if all_rows else p.ok, "fact": p.label, "value": p.value, "unit": p.template_unit,
                                           "as written": f"{p.value_text} {p.unit}".strip(), "checks": "; ".join(p.checks),
                                           "quote": p.quote, "where": p.location, "note": p.note} for p in out.proposals])
-                    picked = st.data_editor(rows, key=f"props_{i}_{st.session_state.ver}", hide_index=True, num_rows="fixed",
+                    picked = st.data_editor(rows, key=f"props_{i}_{st.session_state.ver}_{int(all_rows)}", hide_index=True, num_rows="fixed",
                                             disabled=[c for c in rows.columns if c != "accept"],
                                             column_config={"accept": st.column_config.CheckboxColumn("Accept"),
                                                            "value": st.column_config.TextColumn("Value for the sheet")})
@@ -374,17 +431,21 @@ with tab_sources:
                         if chosen:
                             st.session_state.case = candidate
                             bump()
-                            st.success(f"{len(chosen)} fact(s) updated on page 2 with status 'needs review'.")
+                            st.session_state.flash = (f"{len(chosen)} fact(s) from {out.source_name} written to the fact sheet "
+                                                      f"(page 2) with status 'needs review': " + ", ".join(p.label for p in chosen))
                             st.rerun()
+                        else:
+                            st.warning("No row is ticked.")
                 else:
                     st.write("No listed fact was found in this document.")
                 if out.other_findings:
                     st.markdown("**Other quantitative facts in this document**")
                     st.dataframe(pd.DataFrame(out.other_findings), hide_index=True)
                 st.caption(f"Model {out.model}; tokens in {out.usage.get('input_tokens', 0):,}, out {out.usage.get('output_tokens', 0):,}.")
+    nav_buttons()
 
 # ----------------------------------------------------------------- 2 fact sheet
-with tab_facts:
+elif page == PAGES[2]:
     facts = case["facts"]
     n_review = sum(1 for f in facts if f.get("status") != "confirmed")
     st.write(f"{len(facts)} facts, {len(facts) - n_review} confirmed, {n_review} to review or fill. "
@@ -601,13 +662,10 @@ with tab_facts:
                 st.session_state.case = candidate
                 st.rerun()
 
+    nav_buttons()
+
 # ----------------------------------------------------------------- 3 assumptions and results
-def on_slider(name):
-    st.session_state.case["parameters"][name]["mode"] = float(st.session_state[f"s_{name}"])
-    bump()
-
-
-with tab_results:
+elif page == PAGES[3]:
     if need_result():
         groups = tmpl.SLIDER_GROUPS or {"All inputs": {k: p.get("label") or k for k, p in case.get("parameters", {}).items()}}
         left, right = st.columns([1, 2], gap="large")
@@ -710,8 +768,10 @@ with tab_results:
         else:
             st.error(f"Self-check failed: a balance does not close (residual {worst:.3g} t).")
 
+    nav_buttons()
+
 # ----------------------------------------------------------------- 4 plume and deposition
-with tab_plume:
+elif page == PAGES[4]:
     if need_result():
         r = result.rates
         rate_names = [k[:-4] for k in r if k.endswith("_g_s")]
@@ -809,8 +869,10 @@ with tab_plume:
                 st.dataframe(result.deposition, hide_index=True,
                              column_config={c: st.column_config.NumberColumn(format="%.3g") for c in result.deposition.columns if c not in ("area", "case")})
 
+    nav_buttons()
+
 # ----------------------------------------------------------------- 5 export
-with tab_export:
+elif page == PAGES[5]:
     cid = case.get("id", "case")
     st.write("Download the current event as a case file (to open again on page 0), and every result table.")
     c1, c2, c3 = st.columns(3)
@@ -825,3 +887,4 @@ with tab_export:
         st.caption("Ratios are in the unit shown per tonne combusted (and per tonne of rack mass and per MWh for battery storage).")
     else:
         st.info("Result tables appear once the event can be calculated.")
+    nav_buttons()
