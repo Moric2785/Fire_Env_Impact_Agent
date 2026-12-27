@@ -39,7 +39,7 @@ def validate_case(case):
     except ValueError as err:
         raise CaseError(str(err)) from None
     facts = {f["key"]: f for f in case.get("facts", [])}
-    missing = [k for k in t.REQUIRED_FACTS if k not in facts or facts[k].get("value") in (None, "")]
+    missing = [k for k in t.referenced_facts(case) if k not in facts or facts[k].get("value") in (None, "")]
     if missing:
         raise CaseError("Missing facts: " + ", ".join(missing))
     pars = case.get("parameters", {})

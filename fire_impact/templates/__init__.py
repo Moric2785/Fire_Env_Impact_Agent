@@ -59,6 +59,7 @@ def new_case(template_id, name, event_id):
     """An empty case for a new event: template defaults and blank required facts."""
     t = get(template_id)
     case = with_defaults({"template": template_id, "id": event_id, "name": name, "facts": []})
+    case.setdefault("parameters", {})
     if template_id == material_inventory.ID:
         case.setdefault("materials", [])
         case.setdefault("phases", [])
@@ -70,3 +71,10 @@ def new_case(template_id, name, event_id):
     order = {k: i for i, k in enumerate(t.REQUIRED_FACTS + t.SUGGESTED_FACTS)}
     case["facts"].sort(key=lambda f: order.get(f["key"], 999))
     return case
+
+
+def missing_facts(case):
+    """Facts without a value that the calculation needs (the template decides which those are)."""
+    t = get(case.get("template", DEFAULT_TEMPLATE))
+    values = {f["key"]: f.get("value") for f in case.get("facts", [])}
+    return [k for k in t.referenced_facts(case) if values.get(k) in (None, "")]

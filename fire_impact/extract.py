@@ -102,7 +102,8 @@ def source_from_url(url, timeout=30.0):
     except ImportError:
         import httpx
     from bs4 import BeautifulSoup
-    headers = {"User-Agent": "Mozilla/5.0 (fire-impact-workbench; research use)"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+               "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.8"}
     try:
         r = httpx.get(url, headers=headers, follow_redirects=True, timeout=timeout)
         r.raise_for_status()
@@ -118,6 +119,45 @@ def source_from_url(url, timeout=30.0):
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     text = body.get_text("\n", strip=True)
     return _finish(url, "url", (title + "\n\n" + text) if title else text)
+
+
+FETCH_TOOL = {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 1, "max_content_tokens": 60000}
+
+
+def source_from_url_via_model(url, client, model=DEFAULT_MODEL):
+    """Fetch a page through Claude's web fetch tool when a direct request is refused.
+
+    The fetched text comes back in the tool result block, so the quote checks
+    still run on the real document. Costs the page's tokens once more than a
+    direct fetch; the tool itself is free.
+    """
+    try:
+        response = client.messages.create(
+            model=model, max_tokens=20, tools=[FETCH_TOOL],
+            messages=[{"role": "user", "content": f"Fetch this document: {url}\nThen reply with the single word done."}])
+    except Exception as err:
+        raise ExtractError(f"{url}: fetch through the model failed ({err.__class__.__name__}: {err})") from err
+    for block in response.content:
+        if getattr(block, "type", "") != "web_fetch_tool_result":
+            continue
+        result = getattr(block, "content", None)
+        if getattr(result, "type", "") != "web_fetch_result":
+            code = getattr(result, "error_code", None) or "unknown error"
+            raise ExtractError(f"{url}: the model could not fetch it ({code})")
+        doc = result.content
+        src = doc.source
+        if getattr(src, "type", "") == "base64":
+            import base64
+            return source_from_pdf(base64.b64decode(src.data), url)
+        text = getattr(src, "data", "") or ""
+        title = getattr(doc, "title", "") or ""
+        return _finish(url, "url", (title + "\n\n" + text) if title else text)
+    raise ExtractError(f"{url}: the model returned no fetched document")
+
+
+def fetch_cost_estimate(model):
+    price_in, _ = PRICES.get(model, PRICES[DEFAULT_MODEL])
+    return 60000 * price_in / 1e6
 
 
 # ----------------------------------------------------------------- schema and prompt

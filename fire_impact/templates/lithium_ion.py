@@ -25,6 +25,8 @@ POLLUTANTS = {"PM": "PM_t", "HF": "HF_t", "Ni+Mn+Co": "NiMnCo_t", "Li": "Li_t"}
 SITE_DISPLAY = [("n_modules", "Modules", "{:,}"), ("n_cells", "Cells", "{:,}"), ("energy_mwh", "Nameplate energy", "{:,.0f} MWh"),
                 ("rack_mass_t", "Rack mass", "{:,.0f} t"), ("burned_share_from_counts", "Burned share from counts", "{:.1%}")]
 SUGGESTED_FACTS = ()
+SEARCH_HINT = ("number of racks and modules, rack energy and mass, cell chemistry, modules removed intact, "
+               "burning duration, air monitoring and soil sampling results")
 SLIDER_GROUPS = {
     "Inventory": {"burned_share": "Burned share of modules", "cell_mass_kg": "Mass of one cell (kg)", "x_cathode": "Cathode share of cell mass"},
     "Combustion": {"b_graphite": "Share of graphite oxidised", "y_CO_perC": "CO yield (kg per kg carbon burned)",
@@ -34,6 +36,10 @@ SLIDER_GROUPS = {
 }
 INDICATORS = (("CO2_t", "CO2", "t"), ("CO_t", "CO", "kg"), ("PM_t", "PM", "kg"), ("HF_t", "HF", "kg"),
               ("NiMnCo_t", "Ni+Mn+Co", "kg"), ("Li_t", "Li", "kg"))
+
+
+def referenced_facts(case):
+    return list(REQUIRED_FACTS)
 
 
 def validate(case, facts):

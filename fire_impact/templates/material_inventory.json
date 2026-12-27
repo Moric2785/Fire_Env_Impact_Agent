@@ -4,11 +4,10 @@
   "voc_carbon_fraction": 0.84,
   "heat_per_t_CO2_GJ": 13.3,
   "dioxin": {
-   "low_ug_per_vehicle": 100,
-   "vehicles_fact": "n_trailers",
+   "low_ug_per_t": 83,
    "mid_ug_per_t": 83,
    "high_ug_per_t": 500,
-   "note": "UNEP Toolkit 2013 class 6b: 100 ug TEQ per vehicle fire; German estimates 83 (residential) and 500 (industrial) ug TEQ per tonne"
+   "note": "German estimates: 83 ug TEQ per tonne for residential fires (used as low and middle), 500 for industrial fires (high). Set per event; a vehicle-based low bound is possible with low_ug_per_vehicle and vehicles_fact."
   }
  },
  "event": {

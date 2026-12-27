@@ -64,5 +64,16 @@ def test_arkema_case_and_new_event(monkeypatch):
     next(b for b in at.button if b.label == "Create").click()
     at.run()
     assert not at.exception
-    assert any("not ready to calculate" in i.value for i in at.info)
+    assert any("No material listed yet" in e.value for e in at.error) or any("not ready" in i.value for i in at.info)
     assert any("Missing facts" in w.value or "missing facts" in w.value for w in at.warning)
+
+
+def test_new_material_inventory_event():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.text_input[0].set_value("Smitty's Supply lubricant plant fire, Roseland, Louisiana, 22 August 2025")
+    tmpl = next(s for s in at.selectbox if s.label == "Template")
+    tmpl.set_value("material_inventory")
+    next(b for b in at.button if b.label == "Create").click()
+    at.run()
+    assert not at.exception
+    assert any("No material listed yet" in e.value for e in at.error) or any("not ready" in i.value for i in at.info)

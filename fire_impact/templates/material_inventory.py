@@ -26,6 +26,8 @@ FACT_LABELS = {"product_mass_t": "Product mass burned", "inventory_mass_t": "Pro
 FACT_UNITS = {"product_mass_t": "t", "inventory_mass_t": "t", "n_trailers": "vehicles", "n_containers": "containers",
               "burn_hours": "h", "evacuation_radius_km": "km"}
 SLIDER_GROUPS = None     # every parameter, in the case's order
+SEARCH_HINT = ("quantity and types of materials that burned, number of tanks, trailers or containers, burning duration, "
+               "reported emissions, air monitoring and water sampling, waste recovered")
 REQUIRED_PARAMETERS = ()
 HEADLINE = ("CO2_t", "CO_t", "PM_t", "VOC_t", "NOx_t")
 POLLUTANTS = {"PM": "PM_t", "CO": "CO_t", "VOC": "VOC_t", "NOx": "NOx_t"}
@@ -63,16 +65,44 @@ def evaluate(expr, names):
     return ev(tree)
 
 
+def expression_names(expr):
+    """Names used in a mass or factor expression."""
+    if isinstance(expr, (int, float)) or expr in (None, "carbon_balance"):
+        return set()
+    try:
+        return {n.id for n in ast.walk(ast.parse(str(expr), mode="eval")) if isinstance(n, ast.Name)}
+    except SyntaxError:
+        return set()
+
+
+def referenced_facts(case):
+    """Fact keys the materials actually use. Only these must have a value for the engine to run."""
+    pars = set(case.get("parameters", {}))
+    used = set()
+    for m in case.get("materials", []):
+        used |= expression_names(m.get("mass_t"))
+        used |= expression_names(m.get("carbon_fraction"))
+        for v in (m.get("ef") or {}).values():
+            used |= expression_names(v)
+    return [k for k in used if k not in pars]
+
+
 def validate(case, facts):
     if not case.get("materials"):
-        raise ValueError("A material_inventory case needs a 'materials' list")
+        raise ValueError("No material listed yet. Add at least one material with a mass on the fact sheet")
     names = {f["key"]: f.get("value") for f in case.get("facts", [])}
     names.update({k: p.get("mode") for k, p in case.get("parameters", {}).items()})
+    empty = [k for k in referenced_facts(case) if names.get(k) in (None, "")]
+    if empty:
+        raise ValueError("These facts are used by the materials but have no value: " + ", ".join(sorted(empty)))
+    unknown = [k for k in referenced_facts(case) if k not in names]
+    if unknown:
+        raise ValueError("Unknown name(s) in the materials: " + ", ".join(sorted(unknown)))
     for m in case["materials"]:
         for key in ("name", "mass_t", "ef"):
             if key not in m:
                 raise ValueError(f"Material {m.get('name', '?')}: missing '{key}'")
-        test = {k: (1.0 if v is None else v) for k, v in names.items()}
+        test = {k: (1.0 if v in (None, "") else v) for k, v in names.items()}
         evaluate(m["mass_t"], test)
         for pol in POLLUTANT_KEYS:
             if pol not in m["ef"]:

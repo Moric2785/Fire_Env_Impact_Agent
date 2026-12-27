@@ -143,10 +143,18 @@ def run_case(case, overrides=None, n=None, seed=None, keep_draws=False):
     mc = case.get("monte_carlo", {})
     n = int(n or mc.get("n", 50000))
     seed = mc.get("seed", 0) if seed is None else seed
-    draws = draw_parameters(case["parameters"], n, seed)
-    outputs = t.run_model(draws, ctx, case)[0]
     keys = t.output_keys(ctx)
-    table, rho = summarise(central, draws, outputs, keys)
+    if case.get("parameters"):
+        draws = draw_parameters(case["parameters"], n, seed)
+        outputs = t.run_model(draws, ctx, case)[0]
+        table, rho = summarise(central, draws, outputs, keys)
+    else:   # no uncertain input yet: the central value is the whole range
+        outputs = {}
+        table = pd.DataFrame({"output": keys, "central": [float(central[k]) for k in keys]})
+        for c in ("p5", "p50", "p95"):
+            table[c] = table["central"]
+        table["top_inputs"] = "no uncertain inputs defined"
+        rho = pd.DataFrame(columns=keys)
     table.insert(1, "label", [LABELS.get(k, k) for k in table["output"]])
 
     phases = t.phase_table(central, ctx, case) if hasattr(t, "phase_table") else pd.DataFrame()

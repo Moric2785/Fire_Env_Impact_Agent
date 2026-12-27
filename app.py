@@ -119,7 +119,11 @@ def case_label(path):
 
 
 def missing_facts(case):
-    return [f["key"] for f in case["facts"] if f.get("value") in (None, "")]
+    """Facts the calculation needs that have no value yet (other empty facts do not block it)."""
+    try:
+        return templates.missing_facts(case)
+    except ValueError:
+        return []
 
 
 # ----------------------------------------------------------------- state and sidebar
@@ -172,10 +176,12 @@ def need_result():
     if result is not None:
         return True
     if engine_error:
-        st.error(f"The engine cannot run this case: {engine_error}")
-    else:
+        st.error(f"The engine cannot run this case yet: {engine_error}")
+    elif missing:
         st.info("This event is not ready to calculate. Missing facts: " + ", ".join(missing)
                 + ". Let page 1 find them from documents, or type them on page 2.")
+    else:
+        st.info("This event is not ready to calculate yet. Check page 2.")
     return False
 
 
@@ -258,7 +264,8 @@ with tab_sources:
         s1, s2 = st.columns([3, 1])
         query = s1.text_input("Event to search for", value=case.get("name", ""))
         max_searches = s2.number_input("Searches at most", 2, 15, 8)
-        hint = st.text_input("What the study needs (optional)", placeholder="quantity of product that burned, number of trailers, burning time, reported emissions, air monitoring")
+        hint = st.text_input("What the study needs (edit or clear)", value=getattr(tmpl, "SEARCH_HINT", ""),
+                             help="Sent to the model with the event name to steer the searches.")
         est = sx.estimate_search_cost(model, max_searches)
         if st.button(f"Search (about ${est:.2f} at most)", disabled=client is None):
             if not ledger.can_spend(est):
@@ -304,7 +311,16 @@ with tab_sources:
                 try:
                     sources.append(ex.source_from_url(url))
                 except ex.ExtractError as err:
-                    errors.append(str(err))
+                    if client is None or not ledger.can_spend(ex.fetch_cost_estimate(model)):
+                        errors.append(str(err))
+                        continue
+                    with st.spinner(f"Direct fetch refused; fetching {url} through Claude..."):
+                        try:
+                            src = ex.source_from_url_via_model(url, client, model=model)
+                            ledger.add(ex.fetch_cost_estimate(model) / 4)
+                            sources.append(src)
+                        except ex.ExtractError as err2:
+                            errors.append(f"{err}\nThen: {err2}")
             for f in pdfs or []:
                 try:
                     sources.append(ex.source_from_pdf(f.getvalue(), f.name))
@@ -429,13 +445,26 @@ with tab_facts:
         em = st.data_editor(editor_base("mats", materials_table), key=f"mats_editor_{st.session_state.ver}", hide_index=True,
                             num_rows="dynamic",
                             column_config={"burned_fraction": st.column_config.NumberColumn("Burned fraction", min_value=0.0, max_value=1.0)})
+        if not case.get("materials"):
+            st.info("To calculate, add at least one material: pick a factor set, give its mass (a number in tonnes, or the key of a "
+                    "fact that holds it) and press Add. One row with the whole product mass is enough for a first estimate.")
         lib = case.get("ef_library", {})
         lib_names = [k for k in lib if k != "note"]
-        a1, a2 = st.columns([2, 1])
+        mass_facts = [f["key"] for f in case["facts"] if f.get("unit") in ("t", "kg") and f.get("value") not in (None, "")]
+        a1, a2, a3 = st.columns([2, 2, 1])
         pick_lib = a1.selectbox("Add a material from the factor library", lib_names) if lib_names else None
-        if lib_names and a2.button("Add row"):
+        mass_default = mass_facts[0] if mass_facts else "0"
+        mass_expr = a2.text_input("Mass in tonnes: a number, a fact key or an expression", value=mass_default,
+                                  help="Examples: 120, product_mass_t, n_containers * container_mass_kg / 1000")
+        if lib_names and a3.button("Add"):
             entry = lib[pick_lib]
-            new_m = {"name": pick_lib, "group": "all", "mass_t": 0.0, "burned_fraction": 1.0, "ef": dict(entry["ef"]),
+            mass_value = parse_value(mass_expr)
+            if mass_value is None:
+                mass_value = 0.0
+            if isinstance(mass_value, str) and mass_value in {f["key"] for f in case["facts"]} and \
+                    next(f for f in case["facts"] if f["key"] == mass_value).get("unit") == "kg":
+                mass_value = f"{mass_value} / 1000"
+            new_m = {"name": pick_lib, "group": "all", "mass_t": mass_value, "burned_fraction": 1.0, "ef": dict(entry["ef"]),
                      "basis": entry.get("basis", "")}
             if "carbon_fraction" in entry:
                 new_m["carbon_fraction"] = entry["carbon_fraction"]

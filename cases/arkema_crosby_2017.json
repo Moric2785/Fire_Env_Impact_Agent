@@ -254,6 +254,7 @@
   "voc_carbon_fraction": 0.84,
   "heat_per_t_CO2_GJ": 13.3,
   "dioxin": {
+   "low_ug_per_t": null,
    "low_ug_per_vehicle": 100,
    "vehicles_fact": "n_trailers",
    "mid_ug_per_t": 83,
