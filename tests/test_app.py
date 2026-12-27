@@ -103,3 +103,49 @@ def test_new_events():
     assert any("No material listed" in w.value for w in at.sidebar.warning)
     goto(at, PAGES[2])
     assert any("add at least one material" in i.value for i in at.info)
+
+
+def test_documents_to_results_without_typing(monkeypatch):
+    """Read results (injected) -> Add all -> add one material by volume -> page 3 shows emissions."""
+    import json
+    from types import SimpleNamespace
+    from fire_impact import extract as ex, templates
+    from tests.test_newcase import OIL_DOC, OIL_PAYLOAD
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-a-real-key")
+    monkeypatch.setenv("APP_PASSWORD", "pw")
+    case = templates.new_case("material_inventory", "Oil plant fire", "OIL")
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[SimpleNamespace(text=json.dumps(OIL_PAYLOAD))], usage=SimpleNamespace(model_dump=lambda: {"input_tokens": 1, "output_tokens": 1}))))
+    out = ex.extract(ex.source_from_text(OIL_DOC, "docs"), case["facts"], client)
+
+    at = start()
+    at.text_input(key="pw").set_value("pw").run()
+    at.text_input[0].set_value("Oil plant fire")
+    next(s for s in at.selectbox if s.label == "Template").set_value("material_inventory")
+    next(b for b in at.button if b.label == "Create").click()
+    at.run()
+    at.session_state["extractions"] = [out]
+    goto(at, PAGES[1])
+    add_all = next(b for b in at.button if b.label.startswith("Add all"))
+    assert add_all.label == "Add all 8 to the fact sheet"          # 9 found, the invented one fails its check
+    add_all.click().run()
+    assert not at.exception
+    assert any("8 fact(s) written" in s.value for s in at.success)
+    keys = {f["key"]: f["value"] for f in at.session_state.case["facts"]}
+    assert keys["burn_hours"] == 336 and "bulk_storage_capacity_m3" in keys and "invented_figure" not in keys
+
+    goto(at, PAGES[2])
+    next(s for s in at.selectbox if s.label == "Factor set").set_value("Petroleum oil or lubricant, carbon balance")
+    next(s for s in at.selectbox if s.label == "Quantity").set_value("product_volume_m3")
+    next(n for n in at.number_input if n.label == "Burned fraction").set_value(0.5)
+    next(b for b in at.button if b.label == "Add").click()
+    at.run()
+    assert not at.exception and not at.error
+    mats = at.session_state.case["materials"]
+    assert mats[0]["mass_t"].startswith("product_volume_m3 * density_") and mats[0]["burned_fraction"] == 0.5
+    goto(at, PAGES[3])
+    assert metric_value(at, "CO2") != "0.00 t" and "t" in metric_value(at, "Particulate matter")
+    burned = 11e6 * 3.785411784e-3 * 0.88 * 0.5
+    assert at.session_state.case["parameters"][mats[0]["mass_t"].split(" * ")[1]]["mode"] == 0.88
+    assert metric_value(at, "Particulate matter") == f"{burned * 0.042:,.0f} t"

@@ -29,6 +29,11 @@ The page follows the order of the work:
    quote occurs in the document and that the value is in the quote, parses the number
    and converts a few units. You tick the rows to accept; they land on page 2 as
    "needs review". The model never computes: it copies what the document says.
+   Quantities the fact sheet does not list (storage capacity, site area, waste
+   recovered) are offered as new rows. Code converts units of the same kind
+   (gallons to m3, miles to km, weeks to h, lb to t) and reads magnitude words
+   ("8.7 million gallons"); a volume is never written into a mass fact. One button
+   adds every fact that passed the checks.
 2. **Fact sheet**: the facts with basis, source and review status. For the listed-
    materials template also the materials with their emission factors and the fire
    phases. Assumption ranges and the dispersion settings are in expanders.
@@ -48,9 +53,10 @@ JSON file in `fire_impact/templates/` holds defaults that a case may override.
 | `bess_lithium_ion` | element balance from cell counts and cathode chemistry (C, F, Ni, Mn, Co, Li) | MOSS25 case study, every table |
 | `material_inventory` | emission factors per listed material, CO2 by carbon balance, fires in phases | ARK17 case study, every table |
 
-For a new `material_inventory` event, list the materials on page 2 (a small factor
-library is included) and give each a mass: a number or an expression over fact keys
-and parameter names, so the Monte Carlo can vary it.
+For a new `material_inventory` event, add the materials on page 2: pick a factor set
+from the small library, pick the fact that holds the quantity (a mass, or a volume
+for liquids, which adds a density range) and the burned fraction. Only facts that a
+material uses must have a value; other empty facts do not block the calculation.
 
 ## Turning on page 1
 

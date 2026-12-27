@@ -29,14 +29,37 @@ PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-6": (2.0, 10.0), "c
 MAX_SOURCE_CHARS = 120_000   # about 30k tokens; longer sources are cut and flagged
 MAX_PDF_PAGES = 60
 CHARS_PER_TOKEN = 4.0        # rough estimate for the cost shown before a call
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 
-# Unit conversions code is allowed to make (source unit -> template unit).
-CONVERSIONS = {
-    ("lb", "kg"): 0.45359237, ("lbs", "kg"): 0.45359237, ("t", "kg"): 1000.0, ("tonne", "kg"): 1000.0,
-    ("mwh", "kwh"): 1000.0, ("gwh", "kwh"): 1_000_000.0, ("wh", "kwh"): 0.001,
-    ("kv", "v"): 1000.0, ("mah", "ah"): 0.001, ("ft", "m"): 0.3048, ("km", "m"): 1000.0,
-}
+# Units code may convert: alias -> (canonical unit, factor to it). Anything not
+# listed is taken as a count or kept as written. US "ton" is the short ton.
+UNITS = {}
+for canon, aliases in {
+    "t": {"t": 1, "tonne": 1, "tonnes": 1, "metric ton": 1, "metric tons": 1, "kg": 1e-3, "kilogram": 1e-3, "kilograms": 1e-3,
+          "g": 1e-6, "lb": 0.45359237e-3, "lbs": 0.45359237e-3, "pound": 0.45359237e-3, "pounds": 0.45359237e-3,
+          "ton": 0.90718474, "tons": 0.90718474, "short ton": 0.90718474, "short tons": 0.90718474},
+    "m3": {"m3": 1, "cubic meter": 1, "cubic meters": 1, "cubic metre": 1, "cubic metres": 1, "l": 1e-3, "liter": 1e-3,
+           "liters": 1e-3, "litre": 1e-3, "litres": 1e-3, "gal": 3.785411784e-3, "gallon": 3.785411784e-3,
+           "gallons": 3.785411784e-3, "bbl": 0.158987294928, "barrel": 0.158987294928, "barrels": 0.158987294928,
+           "cubic feet": 0.028316846592, "cubic yards": 0.764554857984},
+    "km": {"km": 1, "kilometer": 1, "kilometers": 1, "kilometre": 1, "kilometres": 1, "mi": 1.609344, "mile": 1.609344,
+           "miles": 1.609344, "m": 1e-3, "meter": 1e-3, "meters": 1e-3, "metre": 1e-3, "metres": 1e-3, "ft": 0.3048e-3,
+           "foot": 0.3048e-3, "feet": 0.3048e-3, "yard": 0.9144e-3, "yards": 0.9144e-3},
+    "ha": {"ha": 1, "hectare": 1, "hectares": 1, "acre": 0.40468564224, "acres": 0.40468564224, "m2": 1e-4,
+           "square meters": 1e-4, "square feet": 0.09290304e-4, "sq ft": 0.09290304e-4, "km2": 100, "square miles": 258.9988110336},
+    "h": {"h": 1, "hr": 1, "hrs": 1, "hour": 1, "hours": 1, "day": 24, "days": 24, "week": 168, "weeks": 168,
+          "min": 1 / 60, "minute": 1 / 60, "minutes": 1 / 60},
+    "kwh": {"kwh": 1, "wh": 1e-3, "mwh": 1e3, "gwh": 1e6},
+    "v": {"v": 1, "kv": 1e3},
+    "ah": {"ah": 1, "mah": 1e-3},
+}.items():
+    for alias, factor in aliases.items():
+        UNITS[alias] = (canon, factor)
+MAGNITUDES = {"hundred": 1e2, "thousand": 1e3, "million": 1e6, "billion": 1e9}
+NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split())}
+NUMBER_WORDS.update({"a": 1, "an": 1, "half": 0.5})
 
 
 class ExtractError(Exception):
@@ -190,10 +213,12 @@ def fact_schema(fact_keys):
     finding = {
         "type": "object",
         "properties": {
-            "label": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"},
+            "label": {"type": "string", "description": "Short noun phrase naming the quantity, e.g. 'Bulk storage capacity'"},
+            "kind": {"type": "string", "enum": ["number", "text"], "description": "number for a quantity, text for a date, name or description"},
+            "value": {"type": "string"}, "unit": {"type": "string"},
             "quote": {"type": "string"}, "location": {"type": "string"},
         },
-        "required": ["label", "value", "unit", "quote", "location"],
+        "required": ["label", "kind", "value", "unit", "quote", "location"],
         "additionalProperties": False,
     }
     return {
@@ -202,20 +227,20 @@ def fact_schema(fact_keys):
             "source_summary": {"type": "string", "description": "Two sentences: what the document is and which event it covers"},
             "proposals": {"type": "array", "items": proposal},
             "other_findings": {"type": "array", "items": finding,
-                               "description": "Other quantitative facts about the event: dates, durations, areas, counts, measurements"},
+                               "description": "Every other quantitative fact about the event; see rule 4"},
         },
         "required": ["source_summary", "proposals", "other_findings"],
         "additionalProperties": False,
     }
 
 
-SYSTEM_PROMPT = """You read documents about a fire event and copy out facts for an engineer to check. You never calculate, convert, round or infer a value. Rules:
-1. For each fact in the list, report every passage in the document that states it. Copy the value exactly as written, with the unit as written. If the document does not state a fact, leave it out; never guess.
+SYSTEM_PROMPT = """You read documents about a fire event and copy out facts for an engineer who will estimate what the fire released. You never calculate, convert, round or infer a value. Rules:
+1. For each fact in the list, report every passage in the document that states it. Copy the value exactly as written, with the unit as written, even when the unit differs from the template's (code converts). Write magnitude words with the value: value "8.7 million", unit "gallons". If the document does not state a fact, leave it out; never guess.
 2. The quote must be a verbatim passage from the document containing the value, at most 40 words. Do not paraphrase.
 3. Give the location: a page number ("[page N]" markers appear in PDFs), section heading or table name.
-4. Under other_findings, list other quantitative facts about the event: dates and times, fire duration, area or number of units affected, measured concentrations, quantities removed. Same rules on quoting.
+4. Under other_findings, list every other fact about the event that bears on how much burned and what was released, each with a short label: which materials were on site or burned and how much (mass, volume, number and capacity of tanks, drums, containers, vehicles); site or burned area; when the fire started, how long it burned, when it was out; evacuation or shelter distance and people affected; injuries and deaths; measured air, water, soil or sediment results; quantities of product or waste recovered; how far contamination travelled; reported emissions. Do not list phone numbers, staffing counts or prices. Same rules on value, unit and quoting.
 5. If two passages disagree, report both and say so in the note.
-6. Facts about a different event or site do not belong in proposals; mention them in the summary."""
+6. Facts about a different event or site do not belong in the lists; mention them in the summary."""
 
 
 def facts_prompt(facts):
@@ -244,24 +269,65 @@ def quote_in_source(quote, source_text):
     return False
 
 
-def parse_number(value):
+def parse_number(value, unit=""):
+    """The number in a value as written. Handles 1,234.5, magnitude words ("8.7 million") and small number words."""
     text = str(value).strip().replace(",", "").replace("\u2212", "-")
+    low = (text + " " + str(unit or "")).lower()
     m = re.search(r"-?\d+(?:\.\d+)?(?:[eE]-?\d+)?", text)
-    if not m:
-        return None
-    number = float(m.group())
-    return int(number) if number.is_integer() and "." not in m.group() and "e" not in m.group().lower() else number
+    if m:
+        number = float(m.group())
+        whole = number.is_integer() and "." not in m.group() and "e" not in m.group().lower()
+    else:
+        word = next((w for w in re.findall(r"[a-z]+", text.lower()) if w in NUMBER_WORDS), None)
+        if word is None:
+            return None
+        number, whole = float(NUMBER_WORDS[word]), NUMBER_WORDS[word] != 0.5
+    for word, factor in MAGNITUDES.items():
+        if re.search(rf"\b{word}s?\b", low):
+            number *= factor
+    return int(number) if whole and number.is_integer() else number
+
+
+def clean_unit(unit):
+    """A unit as written, without magnitude words, articles or 'of ...' tails: 'million gallons of oil' -> 'gallons'."""
+    u = re.sub(r"[.()]", "", str(unit or "").strip().lower())
+    u = re.sub(r"\b(" + "|".join(MAGNITUDES) + r")s?\b", " ", u)
+    u = re.sub(r"\s+of\s+.*$", "", u)
+    u = re.sub(r"^(us|u s)\s+", "", u.strip())
+    return re.sub(r"\s+", " ", u).strip()
+
+
+def canonical(value, unit):
+    """(value, unit) in the unit's canonical form, or unchanged when code does not know the unit."""
+    u = clean_unit(unit)
+    if u in UNITS:
+        canon, factor = UNITS[u]
+        return value * factor, canon, (f"converted from {unit}" if u != canon else "")
+    return value, u if u not in ("none", "") else "", ""
 
 
 def convert(value, unit_from, unit_to):
-    """Return (converted value, note) or (None, reason) when code may not convert."""
-    a, b = (unit_from or "").strip().lower(), (unit_to or "").strip().lower()
-    if a == b or b in ("", "type", "none"):
+    """Return (converted value, note), or (None, reason) when the two units measure different things."""
+    a, b = clean_unit(unit_from), clean_unit(unit_to)
+    if a == b or b in ("", "type", "text", "none"):
         return value, ""
-    key = (a, b)
-    if key in CONVERSIONS:
-        return value * CONVERSIONS[key], f"converted from {unit_from}"
+    if b not in UNITS:                       # the template counts things (racks, tanks, people)
+        if a in UNITS:
+            return None, f"unit {unit_from!r} is a physical unit but the fact counts {unit_to}"
+        return value, ""
+    if a in UNITS and UNITS[a][0] == UNITS[b][0]:
+        return value * UNITS[a][1] / UNITS[b][1], f"converted from {unit_from}"
     return None, f"unit {unit_from!r} differs from template unit {unit_to!r}; convert by hand"
+
+
+def slug(label, unit=""):
+    """A fact key from a label: lowercase words joined by underscores, with the unit at the end."""
+    words = re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", str(label)).lower())[:6]
+    key = "_".join(words) or "fact"
+    if key[0].isdigit():
+        key = "n_" + key
+    u = "_".join(re.findall(r"[a-z0-9]+", str(unit).lower()))[:12]
+    return f"{key}_{u}" if u and not key.endswith("_" + u) else key
 
 
 @dataclass
@@ -278,11 +344,47 @@ class Proposal:
     template_unit: str = ""
     checks: list = field(default_factory=list)
     ok: bool = False
+    new: bool = False               # not a listed fact: accepting it adds a row to the fact sheet
 
     def as_fact(self):
         return {"key": self.key, "label": self.label, "value": self.value, "unit": self.template_unit,
                 "basis": "reported", "source": f"{self.source_name}, {self.location}: \"{self.quote}\"",
                 "status": "needs review"}
+
+
+def _value_in_quote(value_text, quote):
+    digits = re.sub(r"[^0-9.]", "", value_text).rstrip(".")
+    if digits:
+        return digits in re.sub(r"[^0-9.]", "", quote)
+    words = [w for w in re.findall(r"[a-z]+", value_text.lower()) if w in NUMBER_WORDS]
+    return bool(words) and all(re.search(rf"\b{w}\b", quote.lower()) for w in words)
+
+
+def check_finding(raw, source, label=None, note=""):
+    """A quantity the fact sheet does not list: checked the same way and offered as a new fact."""
+    label = label or raw.get("label") or "Finding"
+    p = Proposal(key="", label=label, value_text=str(raw.get("value", "")), unit=str(raw.get("unit", "")),
+                 quote=raw.get("quote", ""), location=raw.get("location", ""), note=note or raw.get("note", ""),
+                 source_name=source.name, new=True)
+    found = quote_in_source(p.quote, source.text)
+    p.checks.append("quote found in source" if found else "QUOTE NOT FOUND in source")
+    number = parse_number(p.value_text, p.unit) if raw.get("kind", "number") == "number" else None
+    if number is None:
+        p.value, p.template_unit = p.value_text.strip(), ""
+        p.key = slug(label)
+        if p.unit and clean_unit(p.unit) not in ("none", "", "date", "text"):
+            p.value = f"{p.value} {p.unit}".strip()
+    else:
+        if not _value_in_quote(p.value_text, p.quote):
+            p.checks.append("VALUE NOT IN QUOTE")
+            found = False
+        value, unit, conv = canonical(number, p.unit)
+        if conv:
+            p.checks.append(conv)
+        p.value, p.template_unit = value, unit
+        p.key = slug(label, unit if unit in {c for c, _ in UNITS.values()} else "")
+    p.ok = found
+    return p
 
 
 def check_proposal(raw, facts_by_key, source):
@@ -296,22 +398,21 @@ def check_proposal(raw, facts_by_key, source):
     else:
         p.checks.append("QUOTE NOT FOUND in source")
         found = False
-    numeric = not (isinstance(fact.get("value"), str) or fact.get("unit") == "type")
+    numeric = not (isinstance(fact.get("value"), str) or fact.get("unit") in ("type", "text"))
     if numeric:
-        number = parse_number(p.value_text)
+        number = parse_number(p.value_text, p.unit)
         if number is None:
             p.checks.append("NO NUMBER in value")
             return p
-        digits = re.sub(r"[^0-9.]", "", p.value_text)
-        if digits and digits.rstrip(".") not in re.sub(r"[^0-9.]", "", p.quote):
+        if not _value_in_quote(p.value_text, p.quote):
             p.checks.append("VALUE NOT IN QUOTE")
             found = False
         converted, note = convert(number, p.unit, p.template_unit)
         if converted is None:
-            p.checks.append(note.upper().split(";")[0])
-            p.value = number
-            p.ok = False
-            return p
+            # a real value in a unit this fact cannot take: offer it as a fact of its own instead
+            return check_finding({"label": p.label, "kind": "number", "value": p.value_text, "unit": p.unit,
+                                  "quote": p.quote, "location": p.location}, source,
+                                 note=(p.note + " " if p.note else "") + f"Stated in {p.unit}, not {p.template_unit}: kept as its own fact.")
         if note:
             p.checks.append(note)
         p.value = converted
@@ -319,6 +420,17 @@ def check_proposal(raw, facts_by_key, source):
         p.value = p.value_text.strip()
     p.ok = found
     return p
+
+
+def merge_proposals(proposals):
+    """One proposal per fact key, the first in order. Returns (kept, skipped)."""
+    kept, skipped, seen = [], [], set()
+    for p in proposals:
+        if p.value is None or not p.key:
+            continue
+        (skipped if p.key in seen else kept).append(p)
+        seen.add(p.key)
+    return kept, skipped
 
 
 # ----------------------------------------------------------------- the call
@@ -348,7 +460,7 @@ def cost_of(usage, model):
     return (plain * price_in + write * 1.25 * price_in + read * 0.1 * price_in + out * price_out) / 1e6
 
 
-def estimate_cost(source, model, max_output_tokens=2500):
+def estimate_cost(source, model, max_output_tokens=4000):
     price_in, price_out = PRICES.get(model, PRICES[DEFAULT_MODEL])
     return (source.est_tokens + 600) * price_in / 1e6 + max_output_tokens * price_out / 1e6
 
@@ -367,7 +479,7 @@ def _cache_path(cache_dir, source, model, facts):
     return Path(cache_dir) / f"{key}.json"
 
 
-def extract(source, facts, client, model=DEFAULT_MODEL, cache_dir=None, max_tokens=2500):
+def extract(source, facts, client, model=DEFAULT_MODEL, cache_dir=None, max_tokens=4000):
     """One model call for one source. Returns an Extraction; raises ExtractError."""
     facts_by_key = {f["key"]: f for f in facts}
     path = _cache_path(cache_dir, source, model, facts)
@@ -397,8 +509,12 @@ def extract(source, facts, client, model=DEFAULT_MODEL, cache_dir=None, max_toke
     usage = {k: v for k, v in usage.items() if isinstance(v, int)}
     proposals = [check_proposal(raw, facts_by_key, source) for raw in payload.get("proposals", [])
                  if raw.get("key") in facts_by_key]
+    proposals += [check_finding(raw, source) for raw in payload.get("other_findings", [])]
+    for p in proposals:                      # a new fact must not take a listed fact's key
+        if p.new and p.key in facts_by_key:
+            p.key += "_reported"
     result = Extraction(source_name=source.name, model=model, summary=payload.get("source_summary", ""),
-                        proposals=proposals, other_findings=payload.get("other_findings", []),
+                        proposals=proposals, other_findings=[],
                         usage=usage, cost_usd=cost_of(usage, model), truncated=source.truncated)
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -407,13 +523,19 @@ def extract(source, facts, client, model=DEFAULT_MODEL, cache_dir=None, max_toke
 
 
 def apply_proposals(case, proposals):
-    """Return a copy of the case with the accepted proposals written into the fact sheet."""
+    """Return a copy of the case with the accepted proposals written into the fact sheet.
+
+    A listed fact is updated; a new one is added as a row. With several proposals for one key the first wins.
+    """
     import copy
     new = copy.deepcopy(case)
     by_key = {f["key"]: f for f in new["facts"]}
-    for p in proposals:
-        if p.key in by_key and p.value is not None:
+    for p in merge_proposals(proposals)[0]:
+        if p.key in by_key:
             by_key[p.key].update(p.as_fact())
+        else:
+            new["facts"].append(p.as_fact())
+            by_key[p.key] = new["facts"][-1]
     return new
 
 

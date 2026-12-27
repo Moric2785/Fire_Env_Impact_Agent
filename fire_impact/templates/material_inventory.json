@@ -96,7 +96,23 @@
   "seed": 20250116
  },
  "ef_library": {
-  "note": "kg pollutant per kg material burned. Starting values for a new event; cite the source used in the case.",
+  "note": "kg pollutant per kg material burned. Starting values for a new event; cite the source used in the case. A density (t/m3: low, most likely, high) lets a material be entered by volume.",
+  "Petroleum oil or lubricant, carbon balance": {
+   "ef": {
+    "CO2": "carbon_balance",
+    "CO": 0.012,
+    "PM": 0.042,
+    "VOC": 0.015,
+    "NOx": 0.002
+   },
+   "carbon_fraction": 0.86,
+   "density_t_m3": [
+    0.85,
+    0.88,
+    0.92
+   ],
+   "basis": "SFPE Handbook kerosene yields as a stand-in for petroleum oils; carbon fraction of a paraffinic hydrocarbon (CH2, 0.857); VOC and NOx from AP-42 table 2.5-1; density typical of lubricating oils, replace with the product's data sheet. Large pool fires of heavy oils can give higher smoke yields: check before use."
+  },
   "Organic liquid, carbon balance": {
    "ef": {
     "CO2": "carbon_balance",
@@ -106,7 +122,12 @@
     "NOx": 0.002
    },
    "carbon_fraction": 0.7,
-   "basis": "SFPE Handbook ranges for well-ventilated aliphatic and oxygenated liquids"
+   "basis": "SFPE Handbook ranges for well-ventilated aliphatic and oxygenated liquids",
+   "density_t_m3": [
+    0.75,
+    0.85,
+    0.95
+   ]
   },
   "Polyethylene": {
    "ef": {
@@ -156,7 +177,12 @@
     "VOC": 0.015,
     "NOx": 0.002
    },
-   "basis": "SFPE Handbook (kerosene)"
+   "basis": "SFPE Handbook (kerosene)",
+   "density_t_m3": [
+    0.78,
+    0.82,
+    0.86
+   ]
   }
  },
  "notes": {

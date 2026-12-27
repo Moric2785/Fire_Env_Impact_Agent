@@ -205,10 +205,13 @@ with st.sidebar:
 if not missing:
     try:
         result = compute(json.dumps(case, sort_keys=False), n_draws, fire_impact.__version__)
-        saved = (compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws, fire_impact.__version__)
-                 if not missing_facts(st.session_state.saved) else result)
     except CaseError as err:
         engine_error = str(err)
+    if result is not None:
+        try:      # the event as it was opened, for the "vs opened case" deltas; a new event has no such baseline
+            saved = compute(json.dumps(st.session_state.saved, sort_keys=False), n_draws, fire_impact.__version__)
+        except CaseError:
+            saved = result
 
 st.title("Fire Impact Workbench")
 st.caption(page)
@@ -407,40 +410,60 @@ elif page == PAGES[1]:
                     st.rerun()
 
         extractions = st.session_state.get("extractions", [])
-        if extractions and st.button("Clear read documents"):
-            st.session_state.extractions = []
-            st.rerun()
+        if extractions:
+            st.markdown("**C. What the documents say**")
+            everything = [p for out in extractions for p in out.proposals]
+            passing = [p for p in everything if p.ok]
+            st.write(f"{len(extractions)} document(s) read: {len(everything)} facts found, {len(passing)} pass the checks "
+                     "(quote found in the document, value in the quote). Facts the template does not list are added as new rows.")
+            g1, g2, g3 = st.columns([2, 2, 1])
+            with_failed = g2.checkbox("Also add rows that failed a check", key="add_failed",
+                                      help="A failed check means the quote or the value could not be found in the document text.")
+            if g1.button(f"Add all {len(everything) if with_failed else len(passing)} to the fact sheet", type="primary"):
+                kept, skipped = ex.merge_proposals(everything if with_failed else passing)
+                if kept:
+                    st.session_state.case = ex.apply_proposals(case, kept)
+                    bump()
+                    st.session_state.flash = (f"{len(kept)} fact(s) written to the fact sheet (page 2) with status 'needs review'."
+                                              + (f" {len(skipped)} further value(s) for facts already filled were left out; "
+                                                 "compare them in the tables on page 1." if skipped else ""))
+                    st.rerun()
+                else:
+                    st.warning("Nothing to add.")
+            if g3.button("Clear"):
+                st.session_state.extractions = []
+                st.rerun()
         for i, out in enumerate(extractions):
             n_ok = sum(p.ok for p in out.proposals)
-            with st.expander(f"{out.source_name}: {len(out.proposals)} proposals, {n_ok} pass the checks"
+            with st.expander(f"{out.source_name}: {len(out.proposals)} facts, {n_ok} pass the checks"
                              + (f", ${out.cost_usd:.4f}" if not out.cached else ", from cache")
                              + (", document cut short" if out.truncated else ""), expanded=True):
                 st.write(out.summary)
                 if out.proposals:
-                    all_rows = st.checkbox("Accept all rows", key=f"all_{i}")
-                    rows = pd.DataFrame([{"accept": True if all_rows else p.ok, "fact": p.label, "value": p.value, "unit": p.template_unit,
+                    all_rows = st.checkbox("Select all rows", key=f"all_{i}")
+                    rows = pd.DataFrame([{"accept": True if all_rows else p.ok, "fact": p.label,
+                                          "goes to": "new row" if p.new else "listed fact",
+                                          "value": f"{p.value:,.6g}" if isinstance(p.value, (int, float)) else str(p.value),
+                                          "unit": p.template_unit,
                                           "as written": f"{p.value_text} {p.unit}".strip(), "checks": "; ".join(p.checks),
                                           "quote": p.quote, "where": p.location, "note": p.note} for p in out.proposals])
                     picked = st.data_editor(rows, key=f"props_{i}_{st.session_state.ver}_{int(all_rows)}", hide_index=True, num_rows="fixed",
                                             disabled=[c for c in rows.columns if c != "accept"],
                                             column_config={"accept": st.column_config.CheckboxColumn("Accept"),
                                                            "value": st.column_config.TextColumn("Value for the sheet")})
-                    if st.button("Add accepted rows to the fact sheet", key=f"apply_{i}"):
+                    if st.button("Add ticked rows to the fact sheet", key=f"apply_{i}"):
                         chosen = [p for p, ok in zip(out.proposals, picked["accept"].tolist()) if ok]
-                        candidate = ex.apply_proposals(case, chosen)
-                        if chosen:
-                            st.session_state.case = candidate
+                        kept, skipped = ex.merge_proposals(chosen)
+                        if kept:
+                            st.session_state.case = ex.apply_proposals(case, kept)
                             bump()
-                            st.session_state.flash = (f"{len(chosen)} fact(s) from {out.source_name} written to the fact sheet "
-                                                      f"(page 2) with status 'needs review': " + ", ".join(p.label for p in chosen))
+                            st.session_state.flash = (f"{len(kept)} fact(s) from {out.source_name} written to the fact sheet "
+                                                      f"(page 2) with status 'needs review': " + ", ".join(p.label for p in kept))
                             st.rerun()
                         else:
                             st.warning("No row is ticked.")
                 else:
-                    st.write("No listed fact was found in this document.")
-                if out.other_findings:
-                    st.markdown("**Other quantitative facts in this document**")
-                    st.dataframe(pd.DataFrame(out.other_findings), hide_index=True)
+                    st.write("No quantitative fact about the event was found in this document.")
                 st.caption(f"Model {out.model}; tokens in {out.usage.get('input_tokens', 0):,}, out {out.usage.get('output_tokens', 0):,}.")
     nav_buttons()
 
@@ -489,7 +512,7 @@ elif page == PAGES[2]:
     if case["template"] == "material_inventory":
         st.markdown("**Materials that burned**")
         st.caption("Mass in tonnes may be a number or an expression over fact keys and parameter names, e.g. "
-                   "`n_containers * container_mass_kg / 1000`. Emission factors are kg pollutant per kg burned; "
+                   "`product_volume_m3 * density_oil`. Emission factors are kg pollutant per kg burned; "
                    "`carbon_balance` for CO2 needs a carbon fraction.")
 
         def materials_table():
@@ -507,33 +530,60 @@ elif page == PAGES[2]:
                             num_rows="dynamic",
                             column_config={"burned_fraction": st.column_config.NumberColumn("Burned fraction", min_value=0.0, max_value=1.0)})
         if not case.get("materials"):
-            st.info("To calculate, add at least one material: pick a factor set, give its mass (a number in tonnes, or the key of a "
-                    "fact that holds it) and press Add. One row with the whole product mass is enough for a first estimate.")
+            st.info("To calculate, add at least one material: pick a factor set, pick the fact that holds its quantity (a mass, or a "
+                    "volume for liquids) and press Add. One row with the whole product quantity is enough for a first estimate.")
         lib = case.get("ef_library", {})
         lib_names = [k for k in lib if k != "note"]
-        mass_facts = [f["key"] for f in case["facts"] if f.get("unit") in ("t", "kg") and f.get("value") not in (None, "")]
-        a1, a2, a3 = st.columns([2, 2, 1])
-        pick_lib = a1.selectbox("Add a material from the factor library", lib_names) if lib_names else None
-        mass_default = mass_facts[0] if mass_facts else "0"
-        mass_expr = a2.text_input("Mass in tonnes: a number, a fact key or an expression", value=mass_default,
-                                  help="Examples: 120, product_mass_t, n_containers * container_mass_kg / 1000")
-        if lib_names and a3.button("Add"):
+        qty_facts = [f for f in case["facts"] if f.get("unit") in ("t", "kg", "m3") and isinstance(f.get("value"), (int, float))]
+        OTHER = "Type a number of tonnes or an expression"
+        a1, a2, a3, a4 = st.columns([3, 3, 1, 1])
+        pick_lib = a1.selectbox("Factor set", lib_names) if lib_names else None
+        qty_pick = a2.selectbox("Quantity", [f["key"] for f in qty_facts] + [OTHER],
+                                format_func=lambda k: k if k == OTHER else next(
+                                    f"{f.get('label', k)}: {f['value']:,.4g} {f['unit']}" for f in qty_facts if f["key"] == k))
+        burned = a3.number_input("Burned fraction", 0.0, 1.0, 1.0, step=0.05,
+                                 help="Share of the quantity that burned. 1 if the fact is already the burned amount.")
+        mass_expr = st.text_input("Mass in tonnes", value="0", help="Examples: 120, product_mass_t, n_containers * container_mass_kg / 1000") \
+            if qty_pick == OTHER else None
+        a4.write("")
+        if lib_names and a4.button("Add", type="primary"):
             entry = lib[pick_lib]
-            mass_value = parse_value(mass_expr)
-            if mass_value is None:
-                mass_value = 0.0
-            if isinstance(mass_value, str) and mass_value in {f["key"] for f in case["facts"]} and \
-                    next(f for f in case["facts"] if f["key"] == mass_value).get("unit") == "kg":
-                mass_value = f"{mass_value} / 1000"
-            new_m = {"name": pick_lib, "group": "all", "mass_t": mass_value, "burned_fraction": 1.0, "ef": dict(entry["ef"]),
-                     "basis": entry.get("basis", "")}
-            if "carbon_fraction" in entry:
-                new_m["carbon_fraction"] = entry["carbon_fraction"]
             candidate = copy.deepcopy(case)
-            candidate.setdefault("materials", []).append(new_m)
-            st.session_state.case = candidate
-            bump()
-            st.rerun()
+            problem = None
+            if qty_pick == OTHER:
+                mass_value = parse_value(mass_expr)
+                mass_value = 0.0 if mass_value is None else mass_value
+            else:
+                fact_row = next(f for f in qty_facts if f["key"] == qty_pick)
+                if fact_row["unit"] == "t":
+                    mass_value = qty_pick
+                elif fact_row["unit"] == "kg":
+                    mass_value = f"{qty_pick} / 1000"
+                elif "density_t_m3" not in entry:
+                    problem = f"'{pick_lib}' has no density, so a volume cannot be turned into a mass. Pick a liquid factor set or a mass."
+                else:
+                    lo, mode_, hi = entry["density_t_m3"]
+                    dens = "density_" + re.sub(r"[^a-z0-9]+", "_", pick_lib.lower()).strip("_")[:24]
+                    candidate.setdefault("parameters", {})[dens] = {
+                        "label": f"Density of {pick_lib.split(',')[0].lower()} (t/m3)", "low": lo, "mode": mode_, "high": hi,
+                        "unit": "t/m3", "note": "Typical range; replace with the product's data sheet"}
+                    mass_value = f"{qty_pick} * {dens}"
+            if problem:
+                st.error(problem)
+            else:
+                taken = {m["name"] for m in candidate.get("materials", [])}
+                name_new, n_ = pick_lib.split(",")[0], 2
+                while name_new in taken:
+                    name_new, n_ = f"{pick_lib.split(',')[0]} {n_}", n_ + 1
+                new_m = {"name": name_new, "group": "all", "mass_t": mass_value, "burned_fraction": float(burned),
+                         "ef": dict(entry["ef"]), "basis": entry.get("basis", "")}
+                if "carbon_fraction" in entry:
+                    new_m["carbon_fraction"] = entry["carbon_fraction"]
+                candidate.setdefault("materials", []).append(new_m)
+                if try_apply(candidate):
+                    bump()
+                    st.session_state.flash = f"Material '{name_new}' added. Page 3 now shows the emissions."
+                    st.rerun()
         new_mats = []
         for row in em.to_dict("records"):
             if not str(row.get("name") or "").strip():

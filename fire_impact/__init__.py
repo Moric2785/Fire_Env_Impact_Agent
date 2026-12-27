@@ -9,4 +9,4 @@ from .case import CaseError, load_case, validate_case, with_overrides
 from .engine import LABELS, Result, run_case
 
 __all__ = ["run_case", "load_case", "validate_case", "with_overrides", "Result", "CaseError", "LABELS"]
-__version__ = "0.1.0"
+__version__ = "0.4.0"

@@ -82,10 +82,14 @@ def test_checks_convert_and_flag(case):
     # a quote the source does not contain is rejected
     assert not by["cell_capacity_ah"].ok and "QUOTE NOT FOUND in source" in by["cell_capacity_ah"].checks
     assert not by["cathode"].ok
-    # a unit code cannot convert is left to the reviewer
-    assert not by["rack_energy_kwh"].ok and any("DIFFERS" in c for c in by["rack_energy_kwh"].checks)
+    # a value in a unit the fact cannot take is kept as a fact of its own, never written into the listed fact
+    assert "rack_energy_kwh" not in by
+    moved = next(p for p in out.proposals if p.new and "MJ" in p.note)
+    assert moved.value == 327.712 and moved.template_unit == "mj" and moved.key != "rack_energy_kwh"
     assert out.cost_usd == pytest.approx((900 * 0.10 + 300 * 0.50) / 1e6)
-    assert out.other_findings[0]["value"] == "14"
+    # other findings are checked the same way and offered as new facts
+    dur = next(p for p in out.proposals if p.label == "main phase duration")
+    assert dur.new and dur.ok and dur.value == 14 and dur.template_unit == "h" and dur.key == "main_phase_duration_h"
 
 
 def test_cache_round_trip(case, tmp_path):
@@ -124,6 +128,12 @@ def test_parse_and_convert():
     assert ex.parse_number("327.712") == 327.712
     assert ex.parse_number("about forty") is None
     assert ex.convert(1.0, "MWh", "kWh") == (1000.0, "converted from MWh")
+    assert ex.parse_number("8.7 million") == 8_700_000 and ex.parse_number("11", "million gallons") == 11_000_000
+    assert ex.parse_number("nearly two", "weeks") == 2
+    assert ex.convert(1, "mile", "km")[0] == pytest.approx(1.609344)
+    assert ex.convert(3, "gallons", "t")[0] is None            # a volume is not a mass
+    assert ex.convert(9, "refrigerated trailers", "trailers") == (9, "")
+    assert ex.canonical(2, "weeks")[:2] == (336, "h")
     assert ex.convert(1.0, "MJ", "kWh")[0] is None
     assert ex.quote_in_source("Rack   WEIGHT 5,088 lb", SPEC)
     assert not ex.quote_in_source("not in there at all", SPEC)

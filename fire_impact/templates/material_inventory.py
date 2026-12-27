@@ -20,11 +20,12 @@ from ..case import fact
 ID = "material_inventory"
 NAME = "Fire of listed materials (emission factors)"
 REQUIRED_FACTS = ()
-SUGGESTED_FACTS = ("product_mass_t", "inventory_mass_t", "n_trailers", "n_containers", "burn_hours", "evacuation_radius_km")
-FACT_LABELS = {"product_mass_t": "Product mass burned", "inventory_mass_t": "Product inventory on site", "n_trailers": "Vehicles or trailers burned",
-               "n_containers": "Product containers", "burn_hours": "Burning time of the main fire", "evacuation_radius_km": "Evacuation radius"}
-FACT_UNITS = {"product_mass_t": "t", "inventory_mass_t": "t", "n_trailers": "vehicles", "n_containers": "containers",
-              "burn_hours": "h", "evacuation_radius_km": "km"}
+SUGGESTED_FACTS = ("product_description", "product_mass_t", "product_volume_m3", "burn_hours", "evacuation_radius_km")
+FACT_LABELS = {"product_description": "Materials on site or burned (description)", "product_mass_t": "Material on site or burned (mass)",
+               "product_volume_m3": "Liquid product on site or burned (volume)", "burn_hours": "Burning time",
+               "evacuation_radius_km": "Evacuation radius"}
+FACT_UNITS = {"product_description": "text", "product_mass_t": "t", "product_volume_m3": "m3", "burn_hours": "h",
+              "evacuation_radius_km": "km"}
 SLIDER_GROUPS = None     # every parameter, in the case's order
 SEARCH_HINT = ("quantity and types of materials that burned, number of tanks, trailers or containers, burning duration, "
                "reported emissions, air monitoring and water sampling, waste recovered")
